@@ -180,49 +180,88 @@ export default function PriceLookup() {
 
   // Handle Voice Assistant action
   const handleApplyAiAction = async (action) => {
-    if (!action) return;
+    if (!action) return { ok: true };
     let updatedCompanies = [...companies];
     let updatedProducts = [...products];
+    const nowTs = Date.now();
+    const normStr = (s) => String(s || '').toLowerCase().replace(/[أإآ]/g, 'ا').replace(/[ة]/g, 'ه').replace(/[ى]/g, 'ي').trim();
 
     if (action.type === 'ADD_COMPANY' && action.company) {
-      if (!updatedCompanies.includes(action.company)) {
-        updatedCompanies.push(action.company);
+      const compName = action.company.trim();
+      if (!updatedCompanies.some(c => normStr(c) === normStr(compName))) {
+        updatedCompanies.push(compName);
         setCompanies(updatedCompanies);
       }
-    } else if (action.type === 'ADD_PRODUCT' && action.productName) {
-      const newId = 'p_' + Date.now();
-      const newProduct = {
-        id: newId,
-        name: action.productName,
-        code: action.productCode || ('PRD-' + Date.now().toString().slice(-4)),
-        prices: Object.fromEntries(updatedCompanies.map(c => [
-          c,
-          c === action.company ? Number(action.price) || null : null
-        ]))
-      };
-      updatedProducts = [newProduct, ...updatedProducts];
-      setProducts(updatedProducts);
-    } else if (action.type === 'UPDATE_PRICE' && action.productName && action.company) {
-      const pIdx = updatedProducts.findIndex(p =>
-        p.name?.toLowerCase().includes(action.productName.toLowerCase()) ||
-        p.code?.toLowerCase() === action.productName.toLowerCase()
+    } else if ((action.type === 'ADD_PRODUCT' || action.type === 'UPDATE_PRICE') && action.productName) {
+      const pName = action.productName.trim();
+      let targetComp = action.company ? action.company.trim() : updatedCompanies[0];
+
+      // Resolve company or auto-add new company if specified
+      if (targetComp) {
+        const matchedComp = updatedCompanies.find(c => normStr(c) === normStr(targetComp));
+        if (matchedComp) {
+          targetComp = matchedComp;
+        } else {
+          updatedCompanies.push(targetComp);
+          setCompanies(updatedCompanies);
+        }
+      }
+
+      const existingIdx = updatedProducts.findIndex(p =>
+        normStr(p.name) === normStr(pName) ||
+        (action.productCode && p.code && normStr(p.code) === normStr(action.productCode)) ||
+        (p.name && normStr(p.name).includes(normStr(pName)))
       );
-      if (pIdx !== -1) {
-        updatedProducts[pIdx] = {
-          ...updatedProducts[pIdx],
+
+      const parsedPrice = action.price !== undefined && action.price !== null && action.price !== ''
+        ? Number(action.price)
+        : null;
+
+      if (existingIdx !== -1) {
+        updatedProducts[existingIdx] = {
+          ...updatedProducts[existingIdx],
+          updatedAt: nowTs,
           prices: {
-            ...updatedProducts[pIdx].prices,
-            [action.company]: Number(action.price) || null
+            ...updatedProducts[existingIdx].prices,
+            ...(targetComp ? { [targetComp]: isNaN(parsedPrice) ? null : parsedPrice } : {})
           }
         };
-        setProducts(updatedProducts);
+      } else {
+        const newProduct = {
+          id: 'p_' + nowTs,
+          name: pName,
+          code: action.productCode || ('PRD-' + String(nowTs).slice(-4)),
+          createdAt: nowTs,
+          updatedAt: nowTs,
+          prices: Object.fromEntries(updatedCompanies.map(c => [
+            c,
+            c === targetComp && !isNaN(parsedPrice) ? parsedPrice : null
+          ]))
+        };
+        updatedProducts = [newProduct, ...updatedProducts];
       }
+      setProducts(updatedProducts);
+    } else if (action.type === 'DELETE_PRODUCT' && action.productName) {
+      const targetNorm = normStr(action.productName);
+      updatedProducts = updatedProducts.filter(p => !normStr(p.name).includes(targetNorm));
+      setProducts(updatedProducts);
+    } else if (action.type === 'DELETE_COMPANY' && action.company) {
+      const targetNorm = normStr(action.company);
+      updatedCompanies = updatedCompanies.filter(c => normStr(c) !== targetNorm);
+      setCompanies(updatedCompanies);
     }
 
     try {
+      localStorage.setItem('ph_companies', JSON.stringify(updatedCompanies));
+      localStorage.setItem('ph_products', JSON.stringify(updatedProducts));
+    } catch {}
+
+    try {
       await saveToFirebase(updatedCompanies, updatedProducts, adminPin);
+      return { ok: true };
     } catch (e) {
       console.error('Firebase save error:', e);
+      return { ok: false, error: e?.message || 'فشل الحفظ في Firebase' };
     }
   };
 
@@ -249,10 +288,12 @@ export default function PriceLookup() {
         p.name?.toLowerCase() === pName.toLowerCase() || (p.code && p.code.toLowerCase() === pCode.toLowerCase())
       );
 
+      const nowTs = Date.now();
       if (existingIdx !== -1) {
         // Update existing product with this company's price
         updatedProducts[existingIdx] = {
           ...updatedProducts[existingIdx],
+          updatedAt: nowTs,
           prices: {
             ...updatedProducts[existingIdx].prices,
             [targetCompany]: parsedPrice
@@ -261,9 +302,11 @@ export default function PriceLookup() {
       } else {
         // Create new product with this company's price
         const newProduct = {
-          id: 'p_' + Date.now(),
+          id: 'p_' + nowTs,
           name: pName,
           code: pCode,
+          createdAt: nowTs,
+          updatedAt: nowTs,
           prices: Object.fromEntries(updatedCompanies.map(c => [
             c,
             c === targetCompany ? parsedPrice : null
@@ -755,11 +798,14 @@ function AdminView({ companies, products, setCompanies, setProducts, adminPin, s
   }
 
   function addProduct() {
-    const id = 'p_' + Date.now();
+    const nowTs = Date.now();
+    const id = 'p_' + nowTs;
     const newP = {
       id,
       name: 'منتج جديد',
-      code: 'NEW-' + Date.now().toString().slice(-4),
+      code: 'NEW-' + String(nowTs).slice(-4),
+      createdAt: nowTs,
+      updatedAt: nowTs,
       prices: Object.fromEntries(localCompanies.map(c => [c, null]))
     };
     setLocalProducts([newP, ...localProducts]);
@@ -774,14 +820,14 @@ function AdminView({ companies, products, setCompanies, setProducts, adminPin, s
 
   function updateProduct(id, field, value) {
     setLocalProducts(localProducts.map(p =>
-      p.id === id ? { ...p, [field]: value } : p
+      p.id === id ? { ...p, [field]: value, updatedAt: Date.now() } : p
     ));
   }
 
   function updatePrice(id, company, value) {
     const num = value === '' ? null : Number(value);
     setLocalProducts(localProducts.map(p =>
-      p.id === id ? { ...p, prices: { ...p.prices, [company]: isNaN(num) ? null : num } } : p
+      p.id === id ? { ...p, updatedAt: Date.now(), prices: { ...p.prices, [company]: isNaN(num) ? null : num } } : p
     ));
   }
 
@@ -929,9 +975,12 @@ function AdminView({ companies, products, setCompanies, setProducts, adminPin, s
                     setSaveMsg('جارٍ قراءة ملف الإكسل...');
                     const parsed = await parseExcelFile(file, localCompanies);
                     if (parsed && parsed.products && parsed.products.length > 0) {
+                      const nextCompanies = parsed.companies && parsed.companies.length > 0 ? parsed.companies : localCompanies;
+                      setLocalCompanies(nextCompanies);
+                      setCompanies(nextCompanies);
                       setLocalProducts(parsed.products);
                       setProducts(parsed.products);
-                      await onSaveToFirebase(localCompanies, parsed.products, adminPin);
+                      await onSaveToFirebase(nextCompanies, parsed.products, adminPin);
                       setSaveMsg(`✅ تم استيراد ${parsed.products.length} منتجاً وتحديث السحابة بنجاح!`);
                     } else {
                       setSaveMsg('❌ لم يتم العثور على بيانات منتجات صالحة في الملف.');

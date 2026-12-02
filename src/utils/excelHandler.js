@@ -1,10 +1,14 @@
 import * as XLSX from 'xlsx';
 
+function getCompanyName(c) {
+  return typeof c === 'string' ? c : (c?.name || c?.id || String(c));
+}
+
 /**
  * Standardize Excel Import into application Product models.
- * Automatically maps company headers to company IDs.
+ * Supports string company names (PriceLookup format) and object company models.
  */
-export async function parseExcelFile(file, existingCompanies) {
+export async function parseExcelFile(file, existingCompanies = []) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
 
@@ -31,64 +35,62 @@ export async function parseExcelFile(file, existingCompanies) {
 /**
  * Parse plain text pasted from Excel or Google Sheets (Tab-separated)
  */
-export function parsePastedText(text, existingCompanies) {
-  if (!text || !text.trim()) return [];
+export function parsePastedText(text, existingCompanies = []) {
+  if (!text || !text.trim()) return { products: [], companies: existingCompanies };
   const lines = text.trim().split(/\r\n|\n|\r/);
-  const rows = lines.map(line => line.split('\t').map(cell => cell.trim()));
+  const rows = lines.map((line) => line.split('\t').map((cell) => cell.trim()));
   return convertRowsToProducts(rows, existingCompanies);
 }
 
 /**
  * Core transformer from raw matrix rows to clean Product objects
  */
-function convertRowsToProducts(rows, existingCompanies) {
-  if (!rows || rows.length < 2) return [];
+function convertRowsToProducts(rows, existingCompanies = []) {
+  if (!rows || rows.length < 2) return { products: [], companies: existingCompanies };
 
-  // First row is headers
-  const headerRow = rows[0].map(h => String(h || '').trim());
-  
-  // Find standard column indexes
-  let codeIdx = headerRow.findIndex(h => /كود|رقم القطعة|رمز|code|sku|part/i.test(h));
-  let nameIdx = headerRow.findIndex(h => /اسم|المنتج|الصنف|name|item|product/i.test(h));
-  let categoryIdx = headerRow.findIndex(h => /تصنيف|قسم|category|group/i.test(h));
-  let unitIdx = headerRow.findIndex(h => /وحدة|unit/i.test(h));
+  const headerRow = rows[0].map((h) => String(h || '').trim());
+  const companyNames = existingCompanies.map(getCompanyName);
 
-  // Fallbacks if not explicitly named
-  if (nameIdx === -1) nameIdx = 1;
-  if (codeIdx === -1) codeIdx = 0;
+  let codeIdx = headerRow.findIndex((h) => /كود|رقم القطعة|رمز|code|sku|part/i.test(h));
+  let nameIdx = headerRow.findIndex((h) => /اسم|المنتج|الصنف|name|item|product/i.test(h));
+  const categoryIdx = headerRow.findIndex((h) => /تصنيف|قسم|category|group/i.test(h));
+  const unitIdx = headerRow.findIndex((h) => /وحدة|unit/i.test(h));
 
-  // Map each column to a company
+  if (nameIdx === -1) nameIdx = headerRow.length > 1 ? 1 : 0;
+  if (codeIdx === -1) codeIdx = nameIdx === 0 ? -1 : 0;
+
   const companyColMap = [];
+  const updatedCompanies = [...companyNames];
+
   headerRow.forEach((colName, colIdx) => {
-    if (colIdx === codeIdx || colIdx === nameIdx || colIdx === categoryIdx || colIdx === unitIdx) {
+    if (!colName || colIdx === codeIdx || colIdx === nameIdx || colIdx === categoryIdx || colIdx === unitIdx) {
       return;
     }
-    // Match by company name or code or "شركة 1", "شركة 2"
-    const matched = existingCompanies.find(c => 
-      colName.includes(c.name) || 
-      c.name.includes(colName) ||
-      colName.includes(c.code) ||
-      colName.toLowerCase() === c.id.toLowerCase()
+
+    const matchedName = companyNames.find((cName) =>
+      colName.includes(cName) || cName.includes(colName)
     );
 
-    if (matched) {
-      companyColMap.push({ colIdx, companyId: matched.id, companyName: matched.name });
+    if (matchedName) {
+      companyColMap.push({ colIdx, companyName: matchedName });
     } else {
-      // Check if header says "شركة 1" or Company 1
       const numMatch = colName.match(/(\d+)/);
-      if (numMatch) {
+      if (/شركة|company/i.test(colName) && numMatch) {
         const compIndex = parseInt(numMatch[1], 10) - 1;
-        if (existingCompanies[compIndex]) {
-          companyColMap.push({ 
-            colIdx, 
-            companyId: existingCompanies[compIndex].id, 
-            companyName: existingCompanies[compIndex].name 
-          });
+        if (companyNames[compIndex]) {
+          companyColMap.push({ colIdx, companyName: companyNames[compIndex] });
+          return;
         }
       }
+      // Treat unrecognized non-meta column as a company name
+      if (!updatedCompanies.includes(colName)) {
+        updatedCompanies.push(colName);
+      }
+      companyColMap.push({ colIdx, companyName: colName });
     }
   });
 
+  const nowTs = Date.now();
   const products = [];
 
   for (let r = 1; r < rows.length; r++) {
@@ -96,104 +98,97 @@ function convertRowsToProducts(rows, existingCompanies) {
     if (!row || row.length === 0) continue;
 
     const rawName = String(row[nameIdx] || '').trim();
-    const rawCode = String(row[codeIdx] || '').trim();
+    const rawCode = codeIdx !== -1 ? String(row[codeIdx] || '').trim() : '';
 
     if (!rawName && !rawCode) continue;
 
     const prices = {};
-    existingCompanies.forEach(c => { prices[c.id] = null; });
+    updatedCompanies.forEach((cName) => { prices[cName] = null; });
 
-    companyColMap.forEach(map => {
+    companyColMap.forEach((map) => {
       const rawVal = row[map.colIdx];
       if (rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== '') {
         const cleanNum = parseFloat(String(rawVal).replace(/[^\d.-]/g, ''));
-        if (!isNaN(cleanNum) && cleanNum > 0) {
-          prices[map.companyId] = cleanNum;
-        } else {
-          prices[map.companyId] = null; // Unpriced
-        }
+        prices[map.companyName] = !isNaN(cleanNum) && cleanNum > 0 ? cleanNum : null;
       } else {
-        prices[map.companyId] = null; // Strict unpriced rule
+        prices[map.companyName] = null;
       }
     });
 
-    const id = rawCode ? `prod_${rawCode.toLowerCase().replace(/[^a-z0-9_-]/g, '_')}` : `prod_${Date.now()}_${r}`;
+    const id = rawCode
+      ? `prod_${rawCode.toLowerCase().replace(/[^a-z0-9_-]/g, '_')}`
+      : `p_${nowTs}_${r}`;
 
     products.push({
       id,
-      code: rawCode || `CODE-${r}`,
+      code: rawCode || `PRD-${String(r).padStart(4, '0')}`,
       name: rawName || `منتج رقم ${r}`,
       category: categoryIdx !== -1 && row[categoryIdx] ? String(row[categoryIdx]).trim() : 'عام',
       unit: unitIdx !== -1 && row[unitIdx] ? String(row[unitIdx]).trim() : 'حبة',
       prices,
-      updatedAt: Date.now()
+      createdAt: nowTs,
+      updatedAt: nowTs
     });
   }
 
-  return products;
+  return { products, companies: updatedCompanies };
 }
 
 /**
  * Export products database to an Excel (.xlsx) file
  */
-export function exportProductsToExcel(products, companies, filename = 'قائمة_تسعير_المنتجات.xlsx') {
-  const header = ['كود القطعة', 'اسم المنتج', 'التصنيف', 'الوحدة'];
-  companies.forEach(c => {
-    header.push(`${c.name} (${c.code || c.id})`);
-  });
+export function exportToExcel(products = [], companies = [], filename = 'قائمة_تسعير_المنتجات.xlsx') {
+  const companyNames = companies.map(getCompanyName);
+  const header = ['كود القطعة', 'اسم المنتج', ...companyNames];
 
-  const dataRows = products.map(p => {
-    const row = [p.code || '', p.name || '', p.category || '', p.unit || 'حبة'];
-    companies.forEach(c => {
-      const price = p.prices ? p.prices[c.id] : null;
-      row.push(price !== null && price !== undefined ? price : '');
+  const dataRows = products.map((p) => {
+    const row = [p.code || '', p.name || ''];
+    companyNames.forEach((cName) => {
+      const price = p.prices ? p.prices[cName] : null;
+      row.push(price !== null && price !== undefined && price !== 0 ? price : '');
     });
     return row;
   });
 
   const ws = XLSX.utils.aoa_to_sheet([header, ...dataRows]);
-
-  // Set column widths
   ws['!cols'] = [
-    { wch: 16 }, // كود
-    { wch: 38 }, // اسم
-    { wch: 18 }, // تصنيف
-    { wch: 10 }, // وحدة
-    ...companies.map(() => ({ wch: 22 })) // شركات
+    { wch: 16 },
+    { wch: 34 },
+    ...companyNames.map(() => ({ wch: 20 }))
   ];
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'قوائم الأسعار');
-  XLSX.writeFile(wb, filename);
+  const finalFilename = filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`;
+  XLSX.writeFile(wb, finalFilename);
 }
 
 /**
- * Generate starter template Excel file for new users
+ * Generate starter template Excel file for users
  */
-export function downloadExcelTemplate(companies) {
+export function generateExcelTemplate(companies = []) {
+  const companyNames = companies.map(getCompanyName);
   const sampleProducts = [
     {
       code: 'PRD-101',
-      name: 'فحمات فرامل سيراميك',
-      category: 'فرامل',
-      unit: 'طقم',
-      prices: { [companies[0]?.id]: 140, [companies[1]?.id]: 155 }
+      name: 'برجستون 225/70/17',
+      prices: {
+        ...(companyNames[0] ? { [companyNames[0]]: 420 } : {}),
+        ...(companyNames[1] ? { [companyNames[1]]: 445 } : {})
+      }
     },
     {
       code: 'PRD-102',
       name: 'فلتر زيت محرك أصلي',
-      category: 'فلاتر',
-      unit: 'حبة',
-      prices: { [companies[0]?.id]: 35, [companies[1]?.id]: 40 }
-    },
-    {
-      code: 'PRD-103',
-      name: 'زيت محرك 5W-30 تخليقي',
-      category: 'زيوت',
-      unit: 'لتر',
-      prices: { [companies[0]?.id]: 50 }
+      prices: {
+        ...(companyNames[0] ? { [companyNames[0]]: 35 } : {}),
+        ...(companyNames[1] ? { [companyNames[1]]: 40 } : {})
+      }
     }
   ];
 
-  exportProductsToExcel(sampleProducts, companies, 'قالب_استيراد_الأسعار_النموذجي.xlsx');
+  exportToExcel(sampleProducts, companyNames, 'قالب_استيراد_الأسعار_النموذجي.xlsx');
 }
+
+export const exportProductsToExcel = exportToExcel;
+export const downloadExcelTemplate = generateExcelTemplate;

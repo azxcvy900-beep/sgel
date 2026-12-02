@@ -25,11 +25,17 @@ export default function VoiceAssistantModal({
   const chatBottomRef = useRef(null);
   const shouldKeepListeningRef = useRef(true);
   const pendingActionRef = useRef(null);
+  const sessionMessagesRef = useRef([]);
+  const handleSendRef = useRef(null);
 
-  // Keep ref synced
+  // Keep refs synced on every render so SpeechRecognition never sees stale state
   useEffect(() => {
     pendingActionRef.current = pendingAction;
   }, [pendingAction]);
+
+  useEffect(() => {
+    sessionMessagesRef.current = sessionMessages;
+  }, [sessionMessages]);
 
   // Auto scroll
   useEffect(() => {
@@ -37,6 +43,121 @@ export default function VoiceAssistantModal({
       chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [sessionMessages, showHistory]);
+
+  const showBanner = (type, text) => {
+    setStatusBanner({ type, text });
+    setTimeout(() => setStatusBanner({ type: '', text: '' }), 5000);
+  };
+
+  const handleSendMessage = async (textToSend, manualPin = '') => {
+    const text = (textToSend ?? transcript ?? typedMessage).trim();
+    if (!text && !manualPin) return;
+
+    const currentHistory = sessionMessagesRef.current;
+
+    setTypedMessage('');
+    setTranscript('');
+    const userMsg = { sender: 'user', text: text || `[رمز التأكيد: ${manualPin}]` };
+    setSessionMessages((prev) => [...prev, userMsg]);
+    setLoading(true);
+    setLastSpeech('جارٍ الفهم والتحليل...');
+
+    try {
+      const res = await fetch('/api/ai-assistant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: text,
+          history: currentHistory,
+          context: {
+            companies,
+            products,
+            adminPin,
+            pendingAction: pendingActionRef.current
+          },
+          pinProvided: manualPin,
+          apiKey: clientApiKey
+        })
+      });
+
+      const data = await res.json();
+      setLoading(false);
+
+      let finalReply = data.replyText || '';
+
+      if (data.action) {
+        if (data.action.type === 'CLOSE_ASSISTANT') {
+          if (finalReply) {
+            setLastSpeech(finalReply);
+            setSessionMessages((prev) => [...prev, { sender: 'ai', text: finalReply }]);
+          }
+          shouldKeepListeningRef.current = false;
+          setTimeout(() => onClose(), 1500);
+          return;
+        }
+
+        if (data.action.type === 'CANCEL_PENDING') {
+          setPendingAction(null);
+          if (finalReply) {
+            setLastSpeech(finalReply);
+            setSessionMessages((prev) => [...prev, { sender: 'ai', text: finalReply }]);
+          }
+          return;
+        }
+
+        // Action requires PIN confirmation
+        if (data.action.requiresPin && !data.action.executeNow) {
+          setPendingAction(data.action);
+          if (finalReply) {
+            setLastSpeech(finalReply);
+            setSessionMessages((prev) => [...prev, { sender: 'ai', text: finalReply }]);
+          }
+          showBanner('warning', '🔒 مطلوب كلمة المرور (1234) لإتمام العملية');
+          return;
+        }
+
+        // Successful PIN verification & Save Execution
+        if (data.action.executeNow && data.action.pinSuccess) {
+          const saveRes = await onApplyAction(data.action);
+          setPendingAction(null);
+          if (saveRes && saveRes.ok === false) {
+            finalReply = `❌ تم تأكيد الرمز ولكن فشل الحفظ في قاعدة البيانات: ${saveRes.error}`;
+            showBanner('error', finalReply);
+          } else {
+            finalReply = '✅ تم تأكيد كلمة المرور وحفظ البيانات بنجاح في قاعدة البيانات السحابية!';
+            showBanner('success', finalReply);
+          }
+          setLastSpeech(finalReply);
+          setSessionMessages((prev) => [...prev, { sender: 'ai', text: finalReply }]);
+          return;
+        }
+
+        // Failed PIN
+        if (data.action.pinSuccess === false) {
+          if (finalReply) {
+            setLastSpeech(finalReply);
+            setSessionMessages((prev) => [...prev, { sender: 'ai', text: finalReply }]);
+          }
+          showBanner('error', `❌ فشل الحفظ: ${data.action.errorMsg || 'كلمة المرور غير صحيحة'}`);
+          return;
+        }
+      }
+
+      if (finalReply) {
+        setLastSpeech(finalReply);
+        setSessionMessages((prev) => [...prev, { sender: 'ai', text: finalReply }]);
+      }
+    } catch (err) {
+      setLoading(false);
+      const errMsg = 'عذراً، حدث خطأ أثناء الاتصال بالخادم.';
+      setLastSpeech(errMsg);
+      setSessionMessages((prev) => [...prev, { sender: 'ai', text: errMsg }]);
+      showBanner('error', '❌ تعذر الاتصال بالسيرفر');
+    }
+  };
+
+  // Always keep latest handleSendMessage in ref
+  handleSendRef.current = handleSendMessage;
 
   // Speech Recognition Setup (Continuous Loop)
   useEffect(() => {
@@ -78,7 +199,7 @@ export default function VoiceAssistantModal({
               const finalText = currentText.trim();
               if (finalText) {
                 setTranscript(finalText);
-                handleSendMessage(finalText);
+                handleSendRef.current?.(finalText);
               }
               currentText = '';
             } else {
@@ -114,85 +235,6 @@ export default function VoiceAssistantModal({
         setIsListening(true);
       } catch (err) {}
     }
-  };
-
-  const handleSendMessage = async (textToSend, manualPin = '') => {
-    const text = (textToSend || transcript || typedMessage).trim();
-    if (!text && !manualPin) return;
-
-    setTypedMessage('');
-    setTranscript('');
-    const userMsg = { sender: 'user', text: text || `[رمز التأكيد: ${manualPin}]` };
-    setSessionMessages((prev) => [...prev, userMsg]);
-    setLoading(true);
-    setLastSpeech('جارٍ الفهم والتحليل...');
-
-    try {
-      const res = await fetch('/api/ai-assistant', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: text,
-          context: {
-            companies,
-            products,
-            adminPin,
-            pendingAction: pendingActionRef.current
-          },
-          pinProvided: manualPin,
-          apiKey: clientApiKey
-        })
-      });
-
-      const data = await res.json();
-      setLoading(false);
-
-      if (data.replyText) {
-        setLastSpeech(data.replyText);
-        setSessionMessages((prev) => [...prev, { sender: 'ai', text: data.replyText }]);
-      }
-
-      if (data.action) {
-        // Close conversation command
-        if (data.action.type === 'CLOSE_ASSISTANT') {
-          shouldKeepListeningRef.current = false;
-          setTimeout(() => onClose(), 1500);
-          return;
-        }
-
-        // Action requires PIN confirmation
-        if (data.action.requiresPin && !data.action.executeNow) {
-          setPendingAction(data.action);
-          showBanner('warning', '🔒 مطلوب كلمة المرور (1234) لإتمام العملية');
-          return;
-        }
-
-        // Successful PIN verification & Save Execution
-        if (data.action.executeNow && data.action.pinSuccess) {
-          onApplyAction(data.action);
-          setPendingAction(null);
-          showBanner('success', '✅ تم حفظ البيانات بنجاح في قاعدة البيانات السحابية!');
-          return;
-        }
-
-        // Failed PIN
-        if (data.action.pinSuccess === false) {
-          showBanner('error', `❌ فشل الحفظ: ${data.action.errorMsg || 'كلمة المرور غير صحيحة'}`);
-          return;
-        }
-      }
-    } catch (err) {
-      setLoading(false);
-      const errMsg = 'عذراً، حدث خطأ أثناء الاتصال.';
-      setLastSpeech(errMsg);
-      setSessionMessages((prev) => [...prev, { sender: 'ai', text: errMsg }]);
-      showBanner('error', '❌ تعذر الاتصال بالسيرفر');
-    }
-  };
-
-  const showBanner = (type, text) => {
-    setStatusBanner({ type, text });
-    setTimeout(() => setStatusBanner({ type: '', text: '' }), 4500);
   };
 
   if (!isOpen) return null;
