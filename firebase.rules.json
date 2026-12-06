@@ -8,6 +8,12 @@
       },
       "alerts": {
         ".indexOn": ["createdAt", "resolved", "urgency"]
+      },
+      "vehicles": {
+        ".indexOn": ["createdAt", "plateNumber", "branchName"]
+      },
+      "privateChat": {
+        ".indexOn": ["createdAt", "type", "resolved"]
       }
     }
   }

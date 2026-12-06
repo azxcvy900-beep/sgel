@@ -10,12 +10,17 @@ import { analyzeMessageWithGemini } from './src/lib/geminiAnalyzer.js';
 import {
   pushOrderToFirebase,
   pushAlertToFirebase,
-  pushMessageToFirebase
+  pushMessageToFirebase,
+  pushVehicleRecordToFirebase,
+  pushPrivateChatMessageToFirebase,
+  getRulesContextFromFirebase,
+  getRecentVehicleRecordsFromFirebase,
+  getBranchesFromFirebase
 } from './src/lib/firebaseServer.js';
 
 const baileys = baileysPkg.default || baileysPkg;
 const makeWASocket = baileys.makeWASocket || baileys.default;
-const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = baileys;
+const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, downloadMediaMessage } = baileys;
 
 const dev = process.env.NODE_ENV !== 'production';
 const port = parseInt(process.env.PORT || '3000', 10);
@@ -46,6 +51,8 @@ function createWhatsAppManager() {
     manualDisconnect: false,
     messages: [],
     logs: [],
+    groupNames: new Map(),
+    pendingBatches: new Map(),
 
     addLog(text) {
       const entry = { time: new Date().toLocaleTimeString('ar-SA'), text };
@@ -161,23 +168,57 @@ function createWhatsAppManager() {
             if (!chatJid || chatJid === 'status@broadcast' || chatJid.endsWith('@newsletter')) continue;
 
             const text = extractTextFromMessage(msg);
-            if (!text) continue;
+            const hasImage = Boolean(msg?.message?.imageMessage);
+            if (!text && !hasImage) continue;
 
             const msgId = (msg.key?.id || `wa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`).replace(/[^a-zA-Z0-9_-]/g, '_');
             if (this.messages.some((m) => m.id === msgId)) continue;
 
             const fromMe = Boolean(msg.key?.fromMe);
             const isGroup = chatJid.endsWith('@g.us');
-            const phone = chatJid.split('@')[0];
+            const senderJid = msg.key?.participant || chatJid;
+            const phone = senderJid.split('@')[0];
             const senderName = msg.pushName || (fromMe ? 'أنا' : phone);
             const ts = msg.messageTimestamp ? Number(msg.messageTimestamp) * 1000 : Date.now();
+
+            let chatName = senderName;
+            if (isGroup) {
+              if (this.groupNames.has(chatJid)) {
+                chatName = this.groupNames.get(chatJid);
+              } else {
+                try {
+                  const meta = await sock.groupMetadata(chatJid);
+                  if (meta?.subject) {
+                    chatName = meta.subject;
+                    this.groupNames.set(chatJid, meta.subject);
+                  }
+                } catch {}
+              }
+            }
+
+            let imageData = null;
+            if (hasImage && typeof downloadMediaMessage === 'function') {
+              try {
+                const buf = await downloadMediaMessage(msg, 'buffer', {});
+                if (buf && buf.length > 0) {
+                  imageData = {
+                    mimeType: msg.message.imageMessage.mimetype || 'image/jpeg',
+                    base64: Buffer.from(buf).toString('base64')
+                  };
+                }
+              } catch (dlErr) {
+                this.addLog(`تعذر تنزيل صورة من ${chatName}: ${dlErr.message}`);
+              }
+            }
 
             const record = {
               id: msgId,
               chatJid,
+              chatName,
               senderName,
               phone,
-              text,
+              text: text || (hasImage ? '[صورة مرفقة]' : ''),
+              photoCount: imageData ? 1 : 0,
               timestamp: ts,
               fromMe,
               isGroup,
@@ -187,68 +228,154 @@ function createWhatsAppManager() {
             this.messages = [record, ...this.messages].slice(0, 150);
             pushMessageToFirebase(record);
 
-            // Auto-analyze incoming customer messages with Gemini AI
+            // Batch consecutive photos + text from the same sender/chat within 6 seconds
             if (!fromMe && type === 'notify') {
               const cfg = readAppConfig();
               if (cfg.autoAnalyze) {
-                const recent = this.messages
-                  .filter((m) => m.chatJid === chatJid && m.id !== msgId)
-                  .slice(0, 5)
-                  .reverse();
+                const batchKey = `${chatJid}::${phone}`;
+                const existingBatch = this.pendingBatches.get(batchKey);
+                if (existingBatch?.timer) {
+                  clearTimeout(existingBatch.timer);
+                }
 
-                const analysis = await analyzeMessageWithGemini({
-                  messageText: text,
+                const batch = existingBatch || {
+                  chatJid,
+                  chatName,
+                  isGroup,
                   senderName,
                   phone,
-                  chatName: senderName,
-                  isGroup,
-                  branches: cfg.branches,
-                  recentMessages: recent,
-                  apiKey: cfg.geminiApiKey
-                });
+                  texts: [],
+                  images: [],
+                  msgIds: [],
+                  timer: null
+                };
 
-                record.analysis = analysis;
-                this.messages = this.messages.map((m) => (m.id === msgId ? { ...m, analysis } : m));
-                pushMessageToFirebase(record);
+                if (text) batch.texts.push(text);
+                if (imageData && batch.images.length < 6) batch.images.push(imageData);
+                batch.msgIds.push(msgId);
 
-                if (analysis.isOrder) {
-                  const orderObj = {
-                    id: `ord_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-                    messageId: msgId,
-                    chatJid,
-                    customerName: senderName,
-                    phone,
-                    itemsSummary: analysis.itemsSummary || text,
-                    rawMessage: text,
-                    branchName: analysis.branchName || 'غير محدد',
-                    urgency: analysis.urgency || 'متوسط',
-                    status: 'جديد',
-                    suggestedReply: analysis.suggestedReply || '',
-                    replied: false,
-                    createdAt: Date.now()
-                  };
-                  await pushOrderToFirebase(orderObj);
-                  this.addLog(`طلب جديد مستخرج من ${senderName} (${orderObj.branchName})`);
-                }
+                batch.timer = setTimeout(async () => {
+                  this.pendingBatches.delete(batchKey);
+                  try {
+                    const freshCfg = readAppConfig();
+                    const [fbBranches, rulesContext, vehicleHistory] = await Promise.all([
+                      getBranchesFromFirebase(),
+                      getRulesContextFromFirebase(),
+                      getRecentVehicleRecordsFromFirebase(25)
+                    ]);
+                    const combinedText = batch.texts.join('\n').trim();
+                    const recent = this.messages
+                      .filter((m) => m.chatJid === batch.chatJid && !batch.msgIds.includes(m.id))
+                      .slice(0, 5)
+                      .reverse();
 
-                if (analysis.needsAlert) {
-                  const alertObj = {
-                    id: `alt_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-                    messageId: msgId,
-                    chatJid,
-                    senderName,
-                    phone,
-                    title: analysis.alertTitle || `متابعة: ${senderName}`,
-                    reason: analysis.alertReason || analysis.intent,
-                    branchName: analysis.branchName || 'غير محدد',
-                    urgency: analysis.urgency || 'متوسط',
-                    suggestedReply: analysis.suggestedReply || '',
-                    resolved: false,
-                    createdAt: Date.now()
-                  };
-                  await pushAlertToFirebase(alertObj);
-                  this.addLog(`تنبيه (${alertObj.urgency}): ${alertObj.title}`);
-                }
+                    const analysis = await analyzeMessageWithGemini({
+                      messageText: combinedText,
+                      images: batch.images,
+                      senderName: batch.senderName,
+                      phone: batch.phone,
+                      chatName: batch.chatName,
+                      isGroup: batch.isGroup,
+                      branches: fbBranches || freshCfg.branches,
+                      recentMessages: recent,
+                      rulesContext,
+                      vehicleHistory,
+                      apiKey: freshCfg.geminiApiKey
+                    });
+
+                    const primaryId = batch.msgIds[batch.msgIds.length - 1];
+                    this.messages = this.messages.map((m) =>
+                      batch.msgIds.includes(m.id) ? { ...m, analysis } : m
+                    );
+                    const updatedRec = this.messages.find((m) => m.id === primaryId);
+                    if (updatedRec) pushMessageToFirebase(updatedRec);
+
+                    const now = Date.now();
+                    if (analysis.isVehicleMaintenance || batch.images.length > 0 || analysis.plateNumber) {
+                      await pushVehicleRecordToFirebase({
+                        id: `veh_${now}_${Math.random().toString(36).slice(2, 5)}`,
+                        messageId: primaryId,
+                        chatJid: batch.chatJid,
+                        chatName: batch.chatName,
+                        branchName: analysis.branchName || batch.chatName || 'غير محدد',
+                        senderName: batch.senderName,
+                        plateNumber: analysis.plateNumber || '',
+                        carModel: analysis.carModel || '',
+                        odometerKm: analysis.odometerKm ?? null,
+                        partsChanged: analysis.partsChanged || [],
+                        photosDetected: analysis.photosDetected || { istimara: false, odometer: false, parts: false },
+                        photoCount: batch.images.length,
+                        missingItems: analysis.missingItems || [],
+                        hasObservationOrAnomaly: Boolean(analysis.hasObservationOrAnomaly),
+                        observationSeverity: analysis.observationSeverity || 'info',
+                        observationMessage: analysis.observationMessage || '',
+                        rawMessage: combinedText,
+                        engine: analysis.engine || '',
+                        createdAt: now
+                      });
+                    }
+
+                    if (analysis.isOrder) {
+                      const orderObj = {
+                        id: `ord_${now}_${Math.random().toString(36).slice(2, 5)}`,
+                        messageId: primaryId,
+                        chatJid: batch.chatJid,
+                        customerName: batch.isGroup ? `${batch.chatName} (${batch.senderName})` : batch.senderName,
+                        phone: batch.phone,
+                        itemsSummary: analysis.itemsSummary || combinedText || `${batch.images.length} صور صيانة`,
+                        rawMessage: combinedText,
+                        branchName: analysis.branchName || batch.chatName || 'غير محدد',
+                        urgency: analysis.urgency || 'متوسط',
+                        status: analysis.hasObservationOrAnomaly ? 'يحتاج تدخل' : 'جديد',
+                        suggestedReply: analysis.suggestedReply || '',
+                        replied: false,
+                        createdAt: now
+                      };
+                      await pushOrderToFirebase(orderObj);
+                    }
+
+                    if (analysis.needsAlert) {
+                      await pushAlertToFirebase({
+                        id: `alt_${now}_${Math.random().toString(36).slice(2, 5)}`,
+                        messageId: primaryId,
+                        chatJid: batch.chatJid,
+                        senderName: batch.isGroup ? `${batch.chatName} — ${batch.senderName}` : batch.senderName,
+                        phone: batch.phone,
+                        title: analysis.alertTitle || `متابعة: ${batch.chatName}`,
+                        reason: analysis.observationMessage || analysis.alertReason || analysis.intent,
+                        branchName: analysis.branchName || batch.chatName || 'غير محدد',
+                        urgency: analysis.urgency || 'متوسط',
+                        suggestedReply: analysis.suggestedReply || '',
+                        resolved: false,
+                        createdAt: now
+                      });
+                    }
+
+                    if (analysis.hasObservationOrAnomaly && analysis.observationMessage) {
+                      await pushPrivateChatMessageToFirebase({
+                        id: `pchat_${now}_${Math.random().toString(36).slice(2, 5)}`,
+                        role: 'assistant',
+                        type: 'alert',
+                        severity: analysis.observationSeverity || 'warning',
+                        title: analysis.alertTitle || `تنبيه من ${batch.chatName}`,
+                        text: analysis.observationMessage,
+                        branchName: analysis.branchName || batch.chatName || '',
+                        plateNumber: analysis.plateNumber || '',
+                        carModel: analysis.carModel || '',
+                        odometerKm: analysis.odometerKm ?? null,
+                        missingItems: analysis.missingItems || [],
+                        suggestedReply: analysis.suggestedReply || '',
+                        resolved: false,
+                        createdAt: now
+                      });
+                      this.addLog(`ملاحظة في الدردشة الخاصة: ${analysis.alertTitle || batch.chatName}`);
+                    }
+                  } catch (batchErr) {
+                    this.addLog(`خطأ أثناء تحليل دفعة ${batch.chatName}: ${batchErr.message}`);
+                  }
+                }, 6000);
+
+                this.pendingBatches.set(batchKey, batch);
               }
             }
           }

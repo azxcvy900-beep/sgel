@@ -1,70 +1,121 @@
 const RTDB_BASE = 'https://sjel-58f26-default-rtdb.firebaseio.com/whatsapp_monitor';
 
-export async function pushOrderToFirebase(order) {
+export const DEFAULT_BUSINESS_RULES = [
+  {
+    id: 'rule_car_3photos',
+    title: 'اكتمال صور صيانة السيارة الثلاث + النص',
+    detail:
+      'كل معاملة سيارة في قروبات الشركات يجب أن تتضمن 3 صور: (1) صورة الاستمارة، (2) صورة عداد الكيلومترات الكلي، (3) صورة القطع أو المنتجات التي تم تغييرها، مع نص أسفل الصور يوضح ما تم القيام به.',
+    active: true,
+    createdAt: 1700000000000
+  },
+  {
+    id: 'rule_odometer_check',
+    title: 'تدقيق عداد الكيلومترات وتكرار القطع',
+    detail:
+      'إذا كانت قراءة عداد الكيلومترات أقل من القراءة المسجلة سابقاً لنفس السيارة، أو غير واضحة، أو تكرر تغيير نفس القطعة خلال مدة قصيرة، أرسل تنبيهاً في الدردشة الخاصة فوراً.',
+    active: true,
+    createdAt: 1700000000001
+  }
+];
+
+async function rtdbPut(path, payload) {
   try {
-    const res = await fetch(`${RTDB_BASE}/orders/${order.id}.json`, {
+    const res = await fetch(`${RTDB_BASE}/${path}.json`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(order)
+      body: JSON.stringify(payload)
     });
     return res.ok;
   } catch (err) {
-    console.warn('Firebase order save error:', err.message);
+    console.warn(`Firebase PUT ${path} error:`, err.message);
     return false;
   }
+}
+
+async function rtdbGet(path) {
+  try {
+    const res = await fetch(`${RTDB_BASE}/${path}.json`, { cache: 'no-store' });
+    if (res.ok) {
+      return await res.json();
+    }
+  } catch (err) {
+    console.warn(`Firebase GET ${path} error:`, err.message);
+  }
+  return null;
+}
+
+export async function pushOrderToFirebase(order) {
+  return rtdbPut(`orders/${order.id}`, order);
 }
 
 export async function pushAlertToFirebase(alert) {
-  try {
-    const res = await fetch(`${RTDB_BASE}/alerts/${alert.id}.json`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(alert)
-    });
-    return res.ok;
-  } catch (err) {
-    console.warn('Firebase alert save error:', err.message);
-    return false;
-  }
+  return rtdbPut(`alerts/${alert.id}`, alert);
 }
 
 export async function pushMessageToFirebase(msg) {
-  try {
-    const res = await fetch(`${RTDB_BASE}/messages/${msg.id}.json`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(msg)
-    });
-    return res.ok;
-  } catch (err) {
-    console.warn('Firebase message save error:', err.message);
-    return false;
-  }
+  return rtdbPut(`messages/${msg.id}`, msg);
+}
+
+export async function pushVehicleRecordToFirebase(record) {
+  return rtdbPut(`vehicles/${record.id}`, record);
+}
+
+export async function pushPrivateChatMessageToFirebase(chatMsg) {
+  return rtdbPut(`privateChat/${chatMsg.id}`, chatMsg);
 }
 
 export async function saveBranchesToFirebase(branches) {
-  try {
-    const res = await fetch(`${RTDB_BASE}/branches.json`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(branches)
-    });
-    return res.ok;
-  } catch (err) {
-    console.warn('Firebase branches save error:', err.message);
-    return false;
-  }
+  return rtdbPut('branches', branches);
 }
 
 export async function getBranchesFromFirebase() {
-  try {
-    const res = await fetch(`${RTDB_BASE}/branches.json`, { cache: 'no-store' });
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data) && data.length > 0) return data;
-    }
-  } catch (err) {
-    console.warn('Firebase branches fetch error:', err.message);
-  }
+  const data = await rtdbGet('branches');
+  if (Array.isArray(data) && data.length > 0) return data;
   return null;
+}
+
+export async function getRulesContextFromFirebase() {
+  const data = await rtdbGet('rules');
+  if (data && typeof data === 'object') {
+    const rawList = data.items
+      ? Array.isArray(data.items)
+        ? data.items
+        : Object.values(data.items)
+      : DEFAULT_BUSINESS_RULES;
+    return {
+      companySummary: data.companySummary || '',
+      items: rawList.filter((r) => r && r.active !== false)
+    };
+  }
+  return {
+    companySummary: '',
+    items: DEFAULT_BUSINESS_RULES
+  };
+}
+
+export async function saveRulesContextToFirebase({ companySummary, items }) {
+  return rtdbPut('rules', {
+    companySummary: companySummary || '',
+    items: Array.isArray(items) ? items : DEFAULT_BUSINESS_RULES,
+    updatedAt: Date.now()
+  });
+}
+
+export async function getRecentVehicleRecordsFromFirebase(limit = 40) {
+  const data = await rtdbGet('vehicles');
+  if (!data || typeof data !== 'object') return [];
+  return Object.values(data)
+    .filter(Boolean)
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+    .slice(0, limit);
+}
+
+export async function getRecentPrivateChatFromFirebase(limit = 30) {
+  const data = await rtdbGet('privateChat');
+  if (!data || typeof data !== 'object') return [];
+  return Object.values(data)
+    .filter(Boolean)
+    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+    .slice(-limit);
 }

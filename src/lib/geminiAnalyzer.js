@@ -1,10 +1,13 @@
 /**
- * Gemini AI Analyzer for incoming WhatsApp messages.
- * Extracts new orders, classifies branches, detects follow-up alerts,
- * and generates a ready-to-send Arabic reply.
+ * Gemini AI Multimodal Analyzer & Private Monitor Assistant.
+ * - Reads incoming WhatsApp messages + vehicle photos (الاستمارة، عداد الكيلومترات، القطع)
+ * - Enforces user's live dynamic rules stored in Firebase
+ * - Detects anomalies/missing items/oddities & posts proactive alerts into Private Chat
+ * - Powers the interactive Private Chat where the user teaches & updates rules continuously
  */
 
 const DEFAULT_BRANCHES = ['الفرع الرئيسي', 'فرع الرياض', 'فرع جدة', 'فرع الدمام'];
+const CANDIDATE_MODELS = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.0-flash'];
 
 function normalizeArabic(str) {
   return String(str || '')
@@ -16,59 +19,35 @@ function normalizeArabic(str) {
     .trim();
 }
 
-export async function analyzeMessageWithGemini({
-  messageText,
-  senderName = 'عميل',
-  phone = '',
-  chatName = '',
-  isGroup = false,
-  branches = DEFAULT_BRANCHES,
-  recentMessages = [],
-  apiKey = ''
-}) {
-  const cleanKey = (apiKey || process.env.GEMINI_API_KEY || process.env.NEXT_PUBLIC_GEMINI_API_KEY || '').trim();
-  const branchList = Array.isArray(branches) && branches.length > 0 ? branches : DEFAULT_BRANCHES;
+function sanitizeImagePart(img) {
+  if (!img) return null;
+  let base64 = typeof img === 'string' ? img : img.base64 || img.data || '';
+  let mimeType = (typeof img === 'object' && img.mimeType) || 'image/jpeg';
 
-  if (!cleanKey) {
-    return {
-      ...localFallbackAnalyze({ messageText, senderName, phone, branches: branchList }),
-      engine: 'local-no-key'
-    };
+  const dataUrlMatch = base64.match(/^data:([^;]+);base64,(.+)$/);
+  if (dataUrlMatch) {
+    mimeType = dataUrlMatch[1];
+    base64 = dataUrlMatch[2];
   }
 
-  const systemPrompt = `أنت المساعد الإداري الذكي لمتابعة رسائل واتساب الخاصة بنشاط تجاري له عدة فروع.
-مهمتك قراءة الرسالة الواردة وتحليلها بدقة باللغة العربية وإرجاع JSON فقط:
-1. هل الرسالة تحتوي على طلب جديد أو تعديل/متابعة طلب أو شكوى أو أمر متعلق بأحد الفروع؟
-2. تحديد الفرع المعني من قائمة الفروع المعتمدة إن أمكن: ${JSON.stringify(branchList)}. إذا لم يذكر العميل فرعاً محدداً، اكتب "غير محدد".
-3. تقييم مستوى الاستعجال (عاجل / متوسط / عادي) وما إذا كان يلزم تنبيه المدير لمتابعة الطلب أو الفرع.
-4. اقتراح رد ذكي ومهذب ومختصر وجاهز للإرسال للعميل عبر واتساب بناءً على سياق رسالته (بلهجة عربية/سعودية مهنية واضحة).
+  base64 = base64.replace(/\s+/g, '');
+  if (!base64 || base64.length < 20) return null;
 
-أرجع JSON فقط بهذا الشكل الدقيق بدون أي نص إضافي:
-{
-  "isOrder": true أو false,
-  "intent": "طلب جديد" | "متابعة طلب" | "متابعة فرع" | "شكوى" | "استفسار" | "محادثة عادية",
-  "urgency": "عاجل" | "متوسط" | "عادي",
-  "needsAlert": true أو false,
-  "alertTitle": "عنوان قصير للتنبيه أو فارغ",
-  "alertReason": "سبب التنبيه أو التوجيه للفرع",
-  "branchName": "اسم الفرع من القائمة أو غير محدد",
-  "itemsSummary": "ملخص مختصر لمحتوى الطلب أو الاستفسار",
-  "suggestedReply": "نص الرد المقترح جاهز للإرسال للعميل"
-}`;
+  return {
+    inlineData: {
+      mimeType,
+      data: base64
+    }
+  };
+}
 
-  const historyContext = Array.isArray(recentMessages) && recentMessages.length > 0
-    ? `\nآخر الرسائل في نفس المحادثة:\n${recentMessages.slice(-5).map(m => `- ${m.fromMe ? 'نحن' : senderName}: ${m.text}`).join('\n')}`
-    : '';
+async function callGeminiJson({ systemPrompt, userParts, apiKey, temperature = 0.2 }) {
+  const cleanKey = (apiKey || process.env.GEMINI_API_KEY || process.env.NEXT_PUBLIC_GEMINI_API_KEY || '').trim();
+  if (!cleanKey) {
+    return { ok: false, reason: 'no-key', data: null, model: null };
+  }
 
-  const userPrompt = `بيانات الرسالة:
-- المرسل: ${senderName} (${phone || 'غير معروف'})
-- المحادثة: ${isGroup ? `مجموعة (${chatName})` : 'محادثة فردية'}
-${historyContext}
-- نص الرسالة الحالية: "${messageText}"`;
-
-  const candidateModels = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.0-flash'];
-
-  for (const model of candidateModels) {
+  for (const model of CANDIDATE_MODELS) {
     try {
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: 'POST',
@@ -78,9 +57,9 @@ ${historyContext}
         },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+          contents: [{ role: 'user', parts: userParts }],
           generationConfig: {
-            temperature: 0.2,
+            temperature,
             responseMimeType: 'application/json'
           }
         })
@@ -91,87 +70,329 @@ ${historyContext}
         let rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
         rawText = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
         const parsed = JSON.parse(rawText);
-        return {
-          isOrder: Boolean(parsed.isOrder),
-          intent: parsed.intent || 'استفسار',
-          urgency: parsed.urgency || 'متوسط',
-          needsAlert: Boolean(parsed.needsAlert),
-          alertTitle: parsed.alertTitle || '',
-          alertReason: parsed.alertReason || '',
-          branchName: parsed.branchName || 'غير محدد',
-          itemsSummary: parsed.itemsSummary || messageText.slice(0, 100),
-          suggestedReply: parsed.suggestedReply || 'أهلاً بك، تم استلام رسالتك وسيتم متابعتها فوراً.',
-          engine: model
-        };
+        return { ok: true, data: parsed, model };
       }
 
       if (res.status === 429) {
-        break;
+        return { ok: false, reason: 'quota', data: null, model };
       }
-    } catch (err) {
-      // Try next model or fallback
+    } catch {
+      // Try next candidate model
     }
   }
 
+  return { ok: false, reason: 'failed', data: null, model: null };
+}
+
+function formatRulesForPrompt(rulesContext) {
+  const summary = rulesContext?.companySummary
+    ? `وصف طبيعة عمل المستخدم:\n${rulesContext.companySummary}\n\n`
+    : '';
+  const items = Array.isArray(rulesContext?.items) ? rulesContext.items : [];
+  if (items.length === 0) {
+    return `${summary}لا توجد قواعد إضافية مخصصة حالياً، طبق معيار تدقيق صور الصيانة الثلاث (الاستمارة + عداد الكيلومترات + القطع + النص).`;
+  }
+  const lines = items.map((r, i) => `${i + 1}. [${r.id || `rule_${i + 1}`}] ${r.title}: ${r.detail}`).join('\n');
+  return `${summary}القواعد والتعليمات الفعالة التي حددها لك صاحب العمل (يجب تطبيقها جميعاً بدقة):\n${lines}`;
+}
+
+export async function analyzeMessageWithGemini({
+  messageText = '',
+  images = [],
+  senderName = 'مرسل',
+  phone = '',
+  chatName = '',
+  isGroup = false,
+  branches = DEFAULT_BRANCHES,
+  recentMessages = [],
+  rulesContext = null,
+  vehicleHistory = [],
+  apiKey = ''
+}) {
+  const branchList = Array.isArray(branches) && branches.length > 0 ? branches : DEFAULT_BRANCHES;
+  const imageParts = (Array.isArray(images) ? images : [])
+    .slice(0, 6)
+    .map(sanitizeImagePart)
+    .filter(Boolean);
+
+  const rulesBlock = formatRulesForPrompt(rulesContext);
+
+  const recentVehiclesBlock = Array.isArray(vehicleHistory) && vehicleHistory.length > 0
+    ? `\nسجل أحدث السيارات التي تم فحصها مسبقاً (لمقارنة العداد وتكرار القطع والشركة):\n${vehicleHistory
+        .slice(0, 20)
+        .map(
+          (v) =>
+            `- اللوحة: ${v.plateNumber || 'غير واضحة'} | السيارة: ${v.carModel || 'غير محددة'} | الشركة/القروب: ${v.branchName || v.chatName || 'غير محدد'} | العداد: ${v.odometerKm ?? 'غير مسجل'} كم | القطع: ${(v.partsChanged || []).join('، ') || 'غير محددة'} | التاريخ: ${v.createdAt ? new Date(v.createdAt).toLocaleDateString('ar-SA') : ''}`
+        )
+        .join('\n')}`
+    : '';
+
+  const historyContext = Array.isArray(recentMessages) && recentMessages.length > 0
+    ? `\nآخر الرسائل في نفس المحادثة:\n${recentMessages.slice(-5).map((m) => `- ${m.fromMe ? 'نحن' : m.senderName || senderName}: ${m.text}`).join('\n')}`
+    : '';
+
+  const systemPrompt = `أنت "رقيب الصيانة الذكي" (مساعد Gemini الشخصي الخاص بصاحب العمل) لمراقبة عدة قروبات واتساب لشركات وصيانة السيارات، وتحليل الصور والنصوص.
+
+${rulesBlock}
+
+مهامك الأساسية عند فحص أي رسالة واردة (نص + صور مرفقة إن وجدت):
+1. افحص جميع الصور المرفقة بدقة:
+   - هل توجد **صورة استمارة السيارة**؟ إذا وجدت، اقرأ رقم اللوحة، نوع/موديل السيارة، واسم المالك/الشركة.
+   - هل توجد **صورة عداد الكيلومترات الكلي**؟ إذا وجدت، اقرأ رقم الكيلومترات الرقمي/الميكانيكي بدقة (كعدد صحيح بدون فواصل).
+   - هل توجد **صورة القطع أو المنتجات التي تم تغييرها**؟ إذا وجدت، صف القطع الظاهرة وركّز على مطابقتها مع النص المكتوب تحت الصور.
+2. قارن المعاملة الحالية مع:
+   - جميع قواعد صاحب العمل المذكورة أعلاه.
+   - سجل السيارات السابق (هل العداد الحالي أقل من السابق؟ هل نفس القطعة تغيرت قبل أيام قليلة؟ هل اللوحة أو الشركة متضاربة؟ هل توجد صورة ناقصة أو غير واضحة؟ هل هناك أي شيء غريب أو مريب في النص أو الصور؟).
+3. حدد الشركة/الفرع/القروب المعني: اعتمد اسم القروب (${chatName || 'غير محدد'}) أو الشركة الظاهرة في الاستمارة/النص، وطابقه مع قائمة الفروع إن ناسبت: ${JSON.stringify(branchList)}.
+4. إذا لاحظت أي خطأ، نقص صورة، قراءة شاذة، تناقض، أو شيء غريب يستحق تنبيه صاحب العمل في "الدردشة الخاصة"، فعّل \`hasObservationOrAnomaly: true\` واكتب رسالة تنبيه واضحة ومباشرة له بصيغة المساعد الشخصي (\`observationMessage\`).
+
+أرجع JSON فقط بهذا الشكل الدقيق بدون أي نص إضافي:
+{
+  "isVehicleMaintenance": true أو false,
+  "isOrder": true أو false,
+  "intent": "صيانة سيارة" | "طلب جديد" | "متابعة طلب" | "متابعة فرع" | "شكوى" | "استفسار" | "محادثة عادية",
+  "urgency": "عاجل" | "متوسط" | "عادي",
+  "branchName": "اسم الشركة أو القروب أو الفرع",
+  "plateNumber": "رقم اللوحة المستخرج من الاستمارة أو النص، أو فارغ",
+  "carModel": "نوع وموديل السيارة أو فارغ",
+  "odometerKm": رقم صحيح للعداد أو null إذا لم يُقرأ,
+  "partsChanged": ["قطعة 1", "قطعة 2"],
+  "photosDetected": {
+    "istimara": true أو false,
+    "odometer": true أو false,
+    "parts": true أو false
+  },
+  "missingItems": ["اذكر أي عنصر ناقص مثل: صورة الاستمارة، صورة العداد، نص توضيحي..."],
+  "hasObservationOrAnomaly": true أو false,
+  "observationSeverity": "critical" | "warning" | "info",
+  "observationMessage": "رسالة موجهة لصاحب العمل في الدردشة الخاصة تشرح الملاحظة أو الخطأ أو الشيء الغريب بوضوح، أو فارغ إذا كل شيء سليم 100%",
+  "needsAlert": true أو false,
+  "alertTitle": "عنوان قصير للتنبيه أو فارغ",
+  "alertReason": "سبب التنبيه باختصار",
+  "itemsSummary": "ملخص واضح للسيارة والصيانة أو محتوى الرسالة",
+  "suggestedReply": "رد مختصر ومهني مقترح للقروب عند الحاجة (مثلاً طلب استكمال الصورة الناقصة أو تأكيد الاستلام)"
+}`;
+
+  const userPrompt = `بيانات الرسالة الواردة:
+- المحادثة: ${isGroup ? `قروب شركة (${chatName || phone})` : `محادثة (${chatName || senderName})`}
+- المرسل: ${senderName} (${phone || 'غير معروف'})
+- عدد الصور المرفقة مع هذه المعاملة: ${imageParts.length}
+${historyContext}
+${recentVehiclesBlock}
+- النص المرفق: "${messageText || '(بدون نص — صور فقط)'}"`;
+
+  const userParts = [{ text: userPrompt }, ...imageParts];
+  const result = await callGeminiJson({ systemPrompt, userParts, apiKey, temperature: 0.15 });
+
+  if (result.ok && result.data) {
+    const p = result.data;
+    const photosDetected = {
+      istimara: Boolean(p.photosDetected?.istimara),
+      odometer: Boolean(p.photosDetected?.odometer),
+      parts: Boolean(p.photosDetected?.parts)
+    };
+    const missingItems = Array.isArray(p.missingItems) ? p.missingItems.filter(Boolean) : [];
+    const hasObservation = Boolean(p.hasObservationOrAnomaly || p.needsAlert || missingItems.length > 0);
+    const odometerNum =
+      typeof p.odometerKm === 'number' && Number.isFinite(p.odometerKm)
+        ? Math.round(p.odometerKm)
+        : typeof p.odometerKm === 'string' && /^\d+$/.test(p.odometerKm.replace(/,/g, ''))
+        ? Number(p.odometerKm.replace(/,/g, ''))
+        : null;
+
+    return {
+      isVehicleMaintenance: Boolean(p.isVehicleMaintenance || p.plateNumber || imageParts.length > 0),
+      isOrder: Boolean(p.isOrder || p.isVehicleMaintenance),
+      intent: p.intent || (imageParts.length > 0 ? 'صيانة سيارة' : 'استفسار'),
+      urgency: p.urgency || (p.observationSeverity === 'critical' ? 'عاجل' : 'متوسط'),
+      branchName: p.branchName || chatName || 'غير محدد',
+      plateNumber: (p.plateNumber || '').trim(),
+      carModel: (p.carModel || '').trim(),
+      odometerKm: odometerNum,
+      partsChanged: Array.isArray(p.partsChanged) ? p.partsChanged.filter(Boolean) : [],
+      photosDetected,
+      photoCount: imageParts.length,
+      missingItems,
+      hasObservationOrAnomaly: hasObservation,
+      observationSeverity: p.observationSeverity || (hasObservation ? 'warning' : 'info'),
+      observationMessage:
+        (p.observationMessage || '').trim() ||
+        (missingItems.length > 0 ? `نقص في المرفقات: ${missingItems.join('، ')}` : p.alertReason || ''),
+      needsAlert: hasObservation,
+      alertTitle: p.alertTitle || (p.plateNumber ? `متابعة سيارة ${p.plateNumber}` : `متابعة ${chatName || senderName}`),
+      alertReason: p.alertReason || p.observationMessage || '',
+      itemsSummary:
+        p.itemsSummary ||
+        [p.carModel, p.plateNumber ? `لوحة: ${p.plateNumber}` : '', odometerNum != null ? `العداد: ${odometerNum} كم` : '']
+          .filter(Boolean)
+          .join(' • ') ||
+        (messageText || 'صور صيانة سيارة').slice(0, 120),
+      suggestedReply:
+        p.suggestedReply ||
+        (missingItems.length > 0
+          ? `يرجى استكمال النواقص التالية للسيارة: ${missingItems.join('، ')}`
+          : 'تم استلام وتوثيق بيانات وصور السيارة بنجاح.'),
+      engine: result.model
+    };
+  }
+
   return {
-    ...localFallbackAnalyze({ messageText, senderName, phone, branches: branchList }),
-    engine: 'local-fallback'
+    ...localFallbackAnalyze({
+      messageText,
+      imageCount: imageParts.length,
+      senderName,
+      chatName,
+      branches: branchList
+    }),
+    engine: result.reason === 'no-key' ? 'local-no-key' : 'local-fallback'
   };
 }
 
-function localFallbackAnalyze({ messageText, senderName, branches }) {
-  const norm = normalizeArabic(messageText);
+export async function chatWithGeminiMonitor({
+  userMessage,
+  rulesContext,
+  vehicleHistory = [],
+  recentAlerts = [],
+  chatHistory = [],
+  apiKey = ''
+}) {
+  const rulesBlock = formatRulesForPrompt(rulesContext);
 
-  const matchedBranch = branches.find((b) => {
-    const nb = normalizeArabic(b).replace(/فرع\s+/g, '');
-    return nb && norm.includes(nb);
-  }) || 'غير محدد';
+  const vehiclesSummary = Array.isArray(vehicleHistory) && vehicleHistory.length > 0
+    ? vehicleHistory
+        .slice(0, 25)
+        .map(
+          (v) =>
+            `- [${v.createdAt ? new Date(v.createdAt).toLocaleString('ar-SA') : ''}] الشركة/القروب: ${v.branchName || v.chatName || 'غير محدد'} | اللوحة: ${v.plateNumber || 'غير واضحة'} | السيارة: ${v.carModel || '-'} | العداد: ${v.odometerKm ?? 'غير مقروء'} كم | القطع: ${(v.partsChanged || []).join('، ') || '-'} | النواقص: ${(v.missingItems || []).join('، ') || 'لا يوجد'} | الملاحظة: ${v.observationMessage || 'سليم'}`
+        )
+        .join('\n')
+    : 'لا توجد سجلات سيارات محفوظة بعد.';
 
-  const orderKeywords = ['ابغى', 'ابغا', 'ابي', 'اريد', 'طلب', 'اطلب', 'كم سعر', 'احجز', 'حجز', 'ارسال', 'توصيل', 'فاتورة', 'كمية', 'حبة', 'طقم'];
-  const followUpKeywords = ['وين', 'متى', 'تاخر', 'تأخر', 'وصل', 'رقم الطلب', 'شحنة', 'متابعة', 'جاهز'];
-  const urgentKeywords = ['عاجل', 'مستعجل', 'بسرعة', 'شكوى', 'مشكلة', 'خربان', 'غلط', 'تأخرتوا', 'تاخرتم'];
+  const alertsSummary = Array.isArray(recentAlerts) && recentAlerts.length > 0
+    ? recentAlerts
+        .slice(0, 12)
+        .map((a) => `- (${a.urgency || 'متوسط'}) ${a.title}: ${a.reason} [${a.branchName || ''}]`)
+        .join('\n')
+    : 'لا توجد تنبيهات سابقة.';
 
-  const isOrder = orderKeywords.some((k) => norm.includes(normalizeArabic(k)));
-  const isFollowUp = followUpKeywords.some((k) => norm.includes(normalizeArabic(k)));
-  const isUrgent = urgentKeywords.some((k) => norm.includes(normalizeArabic(k)));
+  const conversationLines = Array.isArray(chatHistory) && chatHistory.length > 0
+    ? chatHistory
+        .slice(-14)
+        .map((m) => `${m.role === 'user' ? 'صاحب العمل' : m.type === 'alert' ? 'جمناي (تنبيه تلقائي)' : 'جمناي'}: ${m.text}`)
+        .join('\n')
+    : '';
 
-  let intent = 'محادثة عادية';
-  if (isUrgent && norm.includes('شكو')) intent = 'شكوى';
-  else if (isFollowUp) intent = 'متابعة طلب';
-  else if (isOrder) intent = 'طلب جديد';
-  else if (matchedBranch !== 'غير محدد') intent = 'متابعة فرع';
-  else if (norm.includes('؟') || norm.includes('كم') || norm.includes('هل')) intent = 'استفسار';
+  const systemPrompt = `أنت "جمناي - المراقب الخاص" لصاحب العمل. هذه دردشة خاصة ومباشرة بينك وبينه فقط.
+وظيفتك المزدوجة في هذه الدردشة:
+1. الاستماع لشرح صاحب العمل عن طبيعة عمله (قروبات الشركات، صيانة السيارات، صور الاستمارة والعداد والقطع، الأسعار، الاستثناءات، القواعد المتغيرة باستمرار)، وحفظ وتحديث هذه القواعد فوراً في ذاكرتك الدائمة لكي تطبقها على كل رسالة وصورة تصل من واتساب مستقبلاً.
+2. الإجابة على استفساراته حول السيارات والشركات والملاحظات والتنبيهات الغريبة التي أرسلتها له في هذه الدردشة.
 
-  const urgency = isUrgent ? 'عاجل' : (isOrder || isFollowUp ? 'متوسط' : 'عادي');
-  const needsAlert = isOrder || isFollowUp || isUrgent || matchedBranch !== 'غير محدد';
+${rulesBlock}
 
-  let alertTitle = '';
-  let alertReason = '';
-  if (needsAlert) {
-    alertTitle = isUrgent
-      ? `تنبيه عاجل من ${senderName}`
-      : isOrder
-      ? `طلب جديد من ${senderName}`
-      : `متابعة ${matchedBranch !== 'غير محدد' ? matchedBranch : 'عميل'}`;
-    alertReason = `التصنيف: ${intent} | الفرع: ${matchedBranch}`;
-  }
+أحدث سجل السيارات المفحوصة:
+${vehiclesSummary}
 
-  let suggestedReply = `أهلاً بك ${senderName}، شرفنا تواصلك. كيف نقدر نخدمك اليوم؟`;
-  if (isOrder) {
-    suggestedReply = `أهلاً بك ${senderName}، تم استلام تفاصيل طلبك وسيتم التأكيد معك وتجهيزه${matchedBranch !== 'غير محدد' ? ` في ${matchedBranch}` : ''} خلال دقائق.`;
-  } else if (isFollowUp || isUrgent) {
-    suggestedReply = `نعتذر منك ${senderName}، نتابع طلبك الآن بشكل عاجل وسنوافيك بالتحديث حالاً.`;
+أحدث التنبيهات المسجلة:
+${alertsSummary}
+
+أرجع JSON فقط بهذا الشكل الدقيق:
+{
+  "reply": "ردك المباشر والودود والدقيق لصاحب العمل بالعربية. إذا عدّلت قاعدة أو أضفتها، لخّص له ما تم اعتماده بوضوح.",
+  "companySummaryUpdate": "نص محدّث شامل لطبيعة العمل إذا شرح لك صاحب العمل تفاصيل جديدة عن عمله، وإلا null",
+  "rulesUpdates": [
+    {
+      "action": "add" | "update" | "remove",
+      "id": "اكتب id القاعدة الموجودة عند update أو remove، واتركه فارغاً عند add",
+      "title": "عنوان القاعدة باختصار",
+      "detail": "نص القاعدة الدقيق الذي ستلتزم به عند فحص الرسائل والصور"
+    }
+  ]
+}
+ملاحظة: إذا كانت رسالة المستخدم مجرد سؤال أو استفسار ولا تتضمن قاعدة جديدة أو تعديل قاعدة، اجعل "rulesUpdates": [] و "companySummaryUpdate": null.`;
+
+  const userPrompt = `${conversationLines ? `سياق الدردشة الخاصة السابقة:\n${conversationLines}\n\n` : ''}رسالة صاحب العمل الآن: "${userMessage}"`;
+
+  const result = await callGeminiJson({
+    systemPrompt,
+    userParts: [{ text: userPrompt }],
+    apiKey,
+    temperature: 0.3
+  });
+
+  if (result.ok && result.data) {
+    return {
+      ok: true,
+      reply: result.data.reply || 'تم استلام رسالتك وتحديث الفهم بنجاح.',
+      companySummaryUpdate:
+        typeof result.data.companySummaryUpdate === 'string' && result.data.companySummaryUpdate.trim()
+          ? result.data.companySummaryUpdate.trim()
+          : null,
+      rulesUpdates: Array.isArray(result.data.rulesUpdates) ? result.data.rulesUpdates : [],
+      engine: result.model
+    };
   }
 
   return {
-    isOrder,
-    intent,
-    urgency,
-    needsAlert,
-    alertTitle,
-    alertReason,
+    ok: false,
+    reply:
+      result.reason === 'no-key'
+        ? 'لم يتم ضبط مفتاح Gemini API بعد. أضف المفتاح في الإعدادات لأتمكن من محادثتك وحفظ قواعدك.'
+        : 'تعذر الاتصال بـ Gemini حالياً (تأكد من صحة المفتاح أو رصيد الاستخدام ثم أعد المحاولة).',
+    companySummaryUpdate: null,
+    rulesUpdates: [],
+    engine: result.reason || 'error'
+  };
+}
+
+function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = 'مرسل', chatName = '', branches }) {
+  const norm = normalizeArabic(messageText);
+  const matchedBranch =
+    branches.find((b) => {
+      const nb = normalizeArabic(b).replace(/فرع\s+/g, '');
+      return nb && (norm.includes(nb) || normalizeArabic(chatName).includes(nb));
+    }) ||
+    chatName ||
+    'غير محدد';
+
+  const maintenanceKeywords = ['استماره', 'استمارة', 'عداد', 'كيلو', 'كم', 'فحمات', 'زيت', 'كفر', 'بطارية', 'فلتر', 'صيانه', 'صيانة', 'لوحه', 'لوحة', 'سياره', 'سيارة', 'تغيير'];
+  const urgentKeywords = ['عاجل', 'مستعجل', 'شكوى', 'مشكلة', 'خربان', 'غلط', 'ناقص', 'مكسور'];
+
+  const isMaintenance = imageCount > 0 || maintenanceKeywords.some((k) => norm.includes(normalizeArabic(k)));
+  const isUrgent = urgentKeywords.some((k) => norm.includes(normalizeArabic(k)));
+  const missingItems = [];
+  if (imageCount > 0 && imageCount < 3) {
+    missingItems.push(`عدد الصور المرفقة (${imageCount}) أقل من 3 صور (الاستمارة + العداد + القطع)`);
+  }
+  if (!messageText.trim()) {
+    missingItems.push('لا يوجد نص توضيحي أسفل الصور');
+  }
+
+  const hasObservation = isUrgent || missingItems.length > 0;
+  return {
+    isVehicleMaintenance: isMaintenance,
+    isOrder: isMaintenance,
+    intent: isMaintenance ? 'صيانة سيارة' : 'محادثة عادية',
+    urgency: isUrgent ? 'عاجل' : hasObservation ? 'متوسط' : 'عادي',
     branchName: matchedBranch,
-    itemsSummary: messageText.slice(0, 120),
-    suggestedReply
+    plateNumber: '',
+    carModel: '',
+    odometerKm: null,
+    partsChanged: [],
+    photosDetected: { istimara: false, odometer: false, parts: false },
+    photoCount: imageCount,
+    missingItems,
+    hasObservationOrAnomaly: hasObservation,
+    observationSeverity: isUrgent ? 'critical' : hasObservation ? 'warning' : 'info',
+    observationMessage: hasObservation
+      ? `ملاحظة مبدئية في ${matchedBranch} (${senderName}): ${missingItems.join('، ') || 'تحتاج مراجعة'}`
+      : '',
+    needsAlert: hasObservation,
+    alertTitle: hasObservation ? `ملاحظة من ${chatName || senderName}` : '',
+    alertReason: missingItems.join('، ') || 'تحتاج مراجعة',
+    itemsSummary: (messageText || `${imageCount} صور مرفقة`).slice(0, 120),
+    suggestedReply:
+      missingItems.length > 0
+        ? `يرجى إرسال كافة الصور المطلوبة (الاستمارة، العداد، القطع) مع توضيح ما تم تغييره.`
+        : `تم استلام الرسالة بنجاح.`
   };
 }

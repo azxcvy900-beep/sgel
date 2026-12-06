@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <style>
+    body {
+      width: 320px;
+      margin: 0;
+      padding: 14px;
+      font-family: 'Segoe UI', Tahoma, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+    }
+    h1 { font-size: 15px; margin: 0 0 8px; color: #34d399; }
+    label { display: block; font-size: 11px; color: #94a3b8; margin-top: 10px; margin-bottom: 4px; }
+    input[type="text"] {
+      width: 100%; box-sizing: border-box; padding: 8px; border-radius: 8px;
+      border: 1px solid #334155; background: #020617; color: #fff; font-size: 12px;
+    }
+    .row { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 12px; }
+    button {
+      width: 100%; margin-top: 10px; padding: 9px; border: none; border-radius: 8px;
+      font-weight: bold; cursor: pointer; font-size: 12px;
+    }
+    .btn-primary { background: #059669; color: white; }
+    .btn-secondary { background: #2563eb; color: white; }
+    .logs { margin-top: 12px; max-height: 140px; overflow-y: auto; font-size: 11px; }
+    .log-item { background: #1e293b; border-radius: 6px; padding: 6px; margin-bottom: 5px; }
+  </style>
+</head>
+<body>
+  <h1>🛡️ رقيب جمناي لواتساب</h1>
+  <label>رابط موقعك (Vercel أو localhost):</label>
+  <input type="text" id="serverUrl" placeholder="https://sgel-delta.vercel.app" dir="ltr" />
+
+  <label>أسماء القروبات المسموح بمراقبتها (اتركه فارغاً لمراقبة الكل، افصل بفاصلة):</label>
+  <input type="text" id="allowedGroups" placeholder="مثال: صيانة شركة النخبة, فرع الرياض" />
+
+  <div class="row">
+    <input type="checkbox" id="autoEnabled" checked />
+    <span>مراقبة تلقائية للرسائل والصور الجديدة</span>
+  </div>
+
+  <button class="btn-primary" id="saveBtn">حفظ الإعدادات</button>
+  <button class="btn-secondary" id="captureBtn">📤 فحص القروب المفتوح الآن</button>
+  <div id="status" style="font-size:11px;color:#34d399;margin-top:6px;"></div>
+
+  <div class="logs" id="logs"></div>
+  <script src="popup.js"></script>
+</body>
+</html>

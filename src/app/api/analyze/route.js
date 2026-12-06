@@ -4,103 +4,198 @@ import { analyzeMessageWithGemini } from '../../../lib/geminiAnalyzer';
 import {
   pushOrderToFirebase,
   pushAlertToFirebase,
-  pushMessageToFirebase
+  pushMessageToFirebase,
+  pushVehicleRecordToFirebase,
+  pushPrivateChatMessageToFirebase,
+  getRulesContextFromFirebase,
+  getRecentVehicleRecordsFromFirebase,
+  getBranchesFromFirebase
 } from '../../../lib/firebaseServer';
 
 export const dynamic = 'force-dynamic';
+
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type'
+};
+
+export async function OPTIONS() {
+  return new NextResponse(null, { status: 204, headers: CORS_HEADERS });
+}
 
 export async function POST(request) {
   try {
     const body = await request.json();
     const {
-      messageText,
-      senderName = 'عميل',
+      messageText = '',
+      images = [],
+      senderName = 'مرسل',
       phone = '',
+      chatName = '',
+      isGroup = false,
       chatJid = '',
       saveToFirebase = true,
       branches: clientBranches,
       apiKey: clientApiKey
     } = body;
 
-    if (!messageText || !messageText.trim()) {
-      return NextResponse.json({ error: 'نص الرسالة مطلوب' }, { status: 400 });
+    const cleanText = String(messageText || '').trim();
+    const imageList = Array.isArray(images) ? images.slice(0, 6) : [];
+
+    if (!cleanText && imageList.length === 0) {
+      return NextResponse.json(
+        { error: 'يلزم إرسال نص الرسالة أو صورة واحدة على الأقل' },
+        { status: 400, headers: CORS_HEADERS }
+      );
     }
 
     const cfg = readAppConfig();
-    const branches = Array.isArray(clientBranches) && clientBranches.length > 0 ? clientBranches : cfg.branches;
+    const fbBranches = await getBranchesFromFirebase();
+    const branches =
+      Array.isArray(clientBranches) && clientBranches.length > 0
+        ? clientBranches
+        : fbBranches || cfg.branches;
     const apiKey = (clientApiKey || cfg.geminiApiKey || '').trim();
 
+    const [rulesContext, vehicleHistory] = await Promise.all([
+      getRulesContextFromFirebase(),
+      getRecentVehicleRecordsFromFirebase(25)
+    ]);
+
     const analysis = await analyzeMessageWithGemini({
-      messageText: messageText.trim(),
+      messageText: cleanText,
+      images: imageList,
       senderName,
       phone,
+      chatName: chatName || senderName,
+      isGroup: Boolean(isGroup),
       branches,
+      rulesContext,
+      vehicleHistory,
       apiKey
     });
 
-    const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    const now = Date.now();
+    const msgId = `msg_${now}_${Math.random().toString(36).slice(2, 5)}`;
     const resolvedJid = chatJid || (phone ? `${phone.replace(/[^\d]/g, '')}@s.whatsapp.net` : 'manual@local');
 
     let savedOrder = null;
     let savedAlert = null;
+    let savedVehicle = null;
+    let savedPrivateNotice = null;
 
     if (saveToFirebase) {
       await pushMessageToFirebase({
         id: msgId,
         chatJid: resolvedJid,
+        chatName: chatName || senderName,
+        isGroup: Boolean(isGroup),
         senderName,
         phone,
-        text: messageText.trim(),
-        timestamp: Date.now(),
+        text: cleanText || `[${imageList.length} صور مرفقة]`,
+        photoCount: imageList.length,
+        timestamp: now,
         fromMe: false,
         analysis
       });
 
-      if (analysis.isOrder) {
-        savedOrder = {
-          id: `ord_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      if (analysis.isVehicleMaintenance || imageList.length > 0 || analysis.plateNumber) {
+        savedVehicle = {
+          id: `veh_${now}_${Math.random().toString(36).slice(2, 5)}`,
           messageId: msgId,
           chatJid: resolvedJid,
-          customerName: senderName,
+          chatName: chatName || senderName,
+          branchName: analysis.branchName || chatName || 'غير محدد',
+          senderName,
+          plateNumber: analysis.plateNumber || '',
+          carModel: analysis.carModel || '',
+          odometerKm: analysis.odometerKm ?? null,
+          partsChanged: analysis.partsChanged || [],
+          photosDetected: analysis.photosDetected || { istimara: false, odometer: false, parts: false },
+          photoCount: imageList.length,
+          missingItems: analysis.missingItems || [],
+          hasObservationOrAnomaly: Boolean(analysis.hasObservationOrAnomaly),
+          observationSeverity: analysis.observationSeverity || 'info',
+          observationMessage: analysis.observationMessage || '',
+          rawMessage: cleanText,
+          engine: analysis.engine || '',
+          createdAt: now
+        };
+        await pushVehicleRecordToFirebase(savedVehicle);
+      }
+
+      if (analysis.isOrder) {
+        savedOrder = {
+          id: `ord_${now}_${Math.random().toString(36).slice(2, 5)}`,
+          messageId: msgId,
+          chatJid: resolvedJid,
+          customerName: chatName ? `${chatName} (${senderName})` : senderName,
           phone,
-          itemsSummary: analysis.itemsSummary || messageText.trim(),
-          rawMessage: messageText.trim(),
-          branchName: analysis.branchName || 'غير محدد',
+          itemsSummary: analysis.itemsSummary || cleanText || 'معاملة صيانة سيارة',
+          rawMessage: cleanText,
+          branchName: analysis.branchName || chatName || 'غير محدد',
           urgency: analysis.urgency || 'متوسط',
-          status: 'جديد',
+          status: analysis.hasObservationOrAnomaly ? 'يحتاج تدخل' : 'جديد',
           suggestedReply: analysis.suggestedReply || '',
           replied: false,
-          createdAt: Date.now()
+          createdAt: now
         };
         await pushOrderToFirebase(savedOrder);
       }
 
       if (analysis.needsAlert) {
         savedAlert = {
-          id: `alt_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          id: `alt_${now}_${Math.random().toString(36).slice(2, 5)}`,
           messageId: msgId,
           chatJid: resolvedJid,
-          senderName,
+          senderName: chatName ? `${chatName} — ${senderName}` : senderName,
           phone,
-          title: analysis.alertTitle || `متابعة: ${senderName}`,
-          reason: analysis.alertReason || analysis.intent,
-          branchName: analysis.branchName || 'غير محدد',
+          title: analysis.alertTitle || `ملاحظة: ${chatName || senderName}`,
+          reason: analysis.observationMessage || analysis.alertReason || analysis.intent,
+          branchName: analysis.branchName || chatName || 'غير محدد',
           urgency: analysis.urgency || 'متوسط',
           suggestedReply: analysis.suggestedReply || '',
           resolved: false,
-          createdAt: Date.now()
+          createdAt: now
         };
         await pushAlertToFirebase(savedAlert);
       }
+
+      // Post proactive alert/observation straight into the Private Chat with Gemini!
+      if (analysis.hasObservationOrAnomaly && analysis.observationMessage) {
+        savedPrivateNotice = {
+          id: `pchat_${now}_${Math.random().toString(36).slice(2, 5)}`,
+          role: 'assistant',
+          type: 'alert',
+          severity: analysis.observationSeverity || 'warning',
+          title: analysis.alertTitle || `تنبيه تلقائي (${analysis.branchName || chatName || 'قروب'})`,
+          text: analysis.observationMessage,
+          branchName: analysis.branchName || chatName || '',
+          plateNumber: analysis.plateNumber || '',
+          carModel: analysis.carModel || '',
+          odometerKm: analysis.odometerKm ?? null,
+          missingItems: analysis.missingItems || [],
+          suggestedReply: analysis.suggestedReply || '',
+          resolved: false,
+          createdAt: now
+        };
+        await pushPrivateChatMessageToFirebase(savedPrivateNotice);
+      }
     }
 
-    return NextResponse.json({
-      ok: true,
-      analysis,
-      savedOrder,
-      savedAlert
-    });
+    return NextResponse.json(
+      {
+        ok: true,
+        analysis,
+        savedOrder,
+        savedAlert,
+        savedVehicle,
+        savedPrivateNotice
+      },
+      { headers: CORS_HEADERS }
+    );
   } catch (err) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: err.message }, { status: 500, headers: CORS_HEADERS });
   }
 }

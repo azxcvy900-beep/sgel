@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "رقيب جمناي - مراقب قروبات واتساب والسيارات",
+  "version": "1.0.0",
+  "description": "يلتقط رسائل وصور صيانة السيارات (الاستمارة + العداد + القطع) من قروبات واتساب ويب ويرسلها لجمناي فوراً.",
+  "permissions": ["storage", "activeTab"],
+  "host_permissions": [
+    "https://web.whatsapp.com/*",
+    "https://sgel-delta.vercel.app/*",
+    "http://localhost:3000/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "رقيب جمناي لواتساب"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://web.whatsapp.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

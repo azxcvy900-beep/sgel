@@ -22,7 +22,16 @@ import {
   KeyRound,
   FlaskConical,
   Clock,
-  Phone
+  Phone,
+  Bot,
+  Car,
+  Camera,
+  ShieldAlert,
+  BookOpen,
+  Search,
+  Upload,
+  Copy,
+  X
 } from 'lucide-react';
 
 const ORDER_STATUSES = ['جديد', 'قيد المتابعة', 'يحتاج تدخل', 'مكتمل'];
@@ -80,6 +89,39 @@ function urgencyBadgeClass(urgency) {
   return 'bg-sky-500/20 text-sky-300 border-sky-500/40';
 }
 
+function fileToResizedBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('تعذر قراءة الصورة'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => resolve({ mimeType: file.type || 'image/jpeg', base64: reader.result });
+      img.onload = () => {
+        const maxDim = 1024;
+        let w = img.width;
+        let h = img.height;
+        if (w > maxDim || h > maxDim) {
+          if (w >= h) {
+            h = Math.round((h * maxDim) / w);
+            w = maxDim;
+          } else {
+            w = Math.round((w * maxDim) / h);
+            h = maxDim;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve({ mimeType: 'image/jpeg', base64: canvas.toDataURL('image/jpeg', 0.8) });
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 function statusBadgeClass(status) {
   if (status === 'مكتمل') return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
   if (status === 'يحتاج تدخل') return 'bg-rose-500/20 text-rose-300 border-rose-500/40';
@@ -88,7 +130,7 @@ function statusBadgeClass(status) {
 }
 
 export default function WhatsAppMonitorDashboard() {
-  const [activeTab, setActiveTab] = useState('alerts'); // 'alerts' | 'orders' | 'branches' | 'setup'
+  const [activeTab, setActiveTab] = useState('chat'); // 'chat' | 'vehicles' | 'alerts' | 'orders' | 'branches' | 'setup'
   const [waState, setWaState] = useState({
     status: 'disconnected',
     qrDataUrl: null,
@@ -105,7 +147,26 @@ export default function WhatsAppMonitorDashboard() {
   const [orders, setOrders] = useState([]);
   const [alerts, setAlerts] = useState([]);
   const [fbMessages, setFbMessages] = useState([]);
+  const [vehicles, setVehicles] = useState([]);
+  const [privateChat, setPrivateChat] = useState([]);
+  const [rulesContext, setRulesContext] = useState({ companySummary: '', items: [] });
   const [branches, setBranches] = useState(['الفرع الرئيسي', 'فرع الرياض', 'فرع جدة', 'فرع الدمام']);
+
+  // Private chat & rules states
+  const [chatInput, setChatInput] = useState('');
+  const [chatSending, setChatSending] = useState(false);
+  const [newRuleTitle, setNewRuleTitle] = useState('');
+  const [newRuleDetail, setNewRuleDetail] = useState('');
+  const [showAddRuleBox, setShowAddRuleBox] = useState(false);
+  const chatEndRef = useRef(null);
+
+  // Vehicles filters
+  const [vehicleSearch, setVehicleSearch] = useState('');
+  const [vehicleBranchFilter, setVehicleBranchFilter] = useState('الكل');
+
+  // Multi-photo upload simulator state
+  const [simGroupName, setSimGroupName] = useState('قروب صيانة شركة النخبة');
+  const [simPhotos, setSimPhotos] = useState([]); // [{ name, mimeType, base64 }]
 
   // Settings & controls
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -197,6 +258,36 @@ export default function WhatsAppMonitorDashboard() {
             const arr = Object.values(data.messages).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
             setFbMessages(arr.slice(0, 80));
           }
+          if (data.vehicles) {
+            const arr = Object.values(data.vehicles).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+            setVehicles(arr);
+          } else {
+            setVehicles([]);
+          }
+          if (data.privateChat) {
+            const arr = Object.values(data.privateChat).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+            setPrivateChat(arr);
+          } else {
+            setPrivateChat([]);
+          }
+          if (data.rules) {
+            const rawList = data.rules.items
+              ? Array.isArray(data.rules.items)
+                ? data.rules.items
+                : Object.values(data.rules.items)
+              : [];
+            setRulesContext({
+              companySummary: data.rules.companySummary || '',
+              items: rawList.filter((r) => r && r.active !== false)
+            });
+          } else {
+            fetch('/api/rules')
+              .then((r) => r.json())
+              .then((d) => {
+                if (d?.ok && d.rules) setRulesContext(d.rules);
+              })
+              .catch(() => {});
+          }
           if (Array.isArray(data.branches) && data.branches.length > 0) {
             setBranches(data.branches);
           }
@@ -227,14 +318,25 @@ export default function WhatsAppMonitorDashboard() {
   const openAlerts = useMemo(() => alerts.filter((a) => !a.resolved), [alerts]);
   const urgentAlerts = useMemo(() => openAlerts.filter((a) => a.urgency === 'عاجل'), [openAlerts]);
   const openOrders = useMemo(() => orders.filter((o) => o.status !== 'مكتمل'), [orders]);
+  const openPrivateNotices = useMemo(
+    () => privateChat.filter((m) => m.type === 'alert' && !m.resolved),
+    [privateChat]
+  );
 
   // Sound notification when new unresolved alert arrives
   useEffect(() => {
-    if (openAlerts.length > prevOpenAlertsRef.current && soundEnabled) {
+    const totalAttention = openAlerts.length + openPrivateNotices.length;
+    if (totalAttention > prevOpenAlertsRef.current && soundEnabled) {
       playAlertChime();
     }
-    prevOpenAlertsRef.current = openAlerts.length;
-  }, [openAlerts.length, soundEnabled]);
+    prevOpenAlertsRef.current = totalAttention;
+  }, [openAlerts.length, openPrivateNotices.length, soundEnabled]);
+
+  useEffect(() => {
+    if (activeTab === 'chat') {
+      chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [privateChat.length, activeTab]);
 
   // Actions
   const handleConnectWhatsApp = async () => {
@@ -396,9 +498,100 @@ export default function WhatsAppMonitorDashboard() {
     setAnalyzingMsgId(null);
   };
 
+  const handleSendPrivateChat = async (e, customText = null) => {
+    if (e) e.preventDefault();
+    const text = (customText ?? chatInput).trim();
+    if (!text || chatSending) return;
+    setChatSending(true);
+    if (!customText) setChatInput('');
+    try {
+      const res = await fetch('/api/private-chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: text })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        if (data.appliedChanges?.length > 0) {
+          showToast('success', `حفظ جمناي التحديث: ${data.appliedChanges[0]}`);
+        }
+      } else {
+        showToast('error', data.error || 'تعذر إرسال الرسالة');
+      }
+    } catch {
+      showToast('error', 'فشل الاتصال بالخادم');
+    }
+    setChatSending(false);
+  };
+
+  const handleResolvePrivateNotice = async (msgId) => {
+    await update(ref(rtdb, `whatsapp_monitor/privateChat/${msgId}`), {
+      resolved: true,
+      resolvedAt: Date.now()
+    });
+    showToast('success', 'تم تأشير الملاحظة كمراجعة');
+  };
+
+  const handleManualAddRule = async (e) => {
+    e.preventDefault();
+    if (!newRuleTitle.trim() || !newRuleDetail.trim()) return;
+    try {
+      const res = await fetch('/api/rules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'add',
+          title: newRuleTitle.trim(),
+          detail: newRuleDetail.trim()
+        })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        setRulesContext(data.rules);
+        setNewRuleTitle('');
+        setNewRuleDetail('');
+        setShowAddRuleBox(false);
+        showToast('success', 'تمت إضافة القاعدة لذاكرة جمناي');
+      }
+    } catch {
+      showToast('error', 'تعذر حفظ القاعدة');
+    }
+  };
+
+  const handleDeleteRule = async (ruleId) => {
+    try {
+      const res = await fetch('/api/rules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'remove', id: ruleId })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        setRulesContext(data.rules);
+        showToast('success', 'تم حذف القاعدة');
+      }
+    } catch {}
+  };
+
+  const handlePhotoFilesSelected = async (e) => {
+    const files = Array.from(e.target.files || []).slice(0, 6);
+    if (files.length === 0) return;
+    try {
+      const converted = await Promise.all(
+        files.map(async (f) => {
+          const img = await fileToResizedBase64(f);
+          return { name: f.name, ...img };
+        })
+      );
+      setSimPhotos((prev) => [...prev, ...converted].slice(0, 6));
+    } catch {
+      showToast('error', 'تعذر تجهيز إحدى الصور');
+    }
+  };
+
   const handleSimulateMessage = async (e) => {
     e.preventDefault();
-    if (!simText.trim()) return;
+    if (!simText.trim() && simPhotos.length === 0) return;
     setSimLoading(true);
     try {
       const res = await fetch('/api/analyze', {
@@ -406,8 +599,11 @@ export default function WhatsAppMonitorDashboard() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           messageText: simText.trim(),
-          senderName: simSender.trim() || 'عميل تجريبي',
+          images: simPhotos.map((p) => ({ mimeType: p.mimeType, base64: p.base64 })),
+          senderName: simSender.trim() || 'فني الصيانة',
           phone: simPhone.trim() || '966500000000',
+          chatName: simGroupName.trim() || 'قروب الشركة',
+          isGroup: true,
           branches,
           saveToFirebase: true
         })
@@ -415,8 +611,14 @@ export default function WhatsAppMonitorDashboard() {
       const data = await res.json();
       if (data.ok) {
         setSimText('');
-        showToast('success', `تم التحليل بواسطة (${data.analysis.engine}) وحفظ النتيجة!`);
-        setActiveTab('alerts');
+        setSimPhotos([]);
+        showToast(
+          'success',
+          data.analysis?.hasObservationOrAnomaly
+            ? `تم الفحص (${data.analysis.engine}) — أُرسلت ملاحظة جديدة إلى الدردشة الخاصة!`
+            : `تم توثيق السيارة (${data.analysis.plateNumber || 'بدون لوحة'}) بنجاح!`
+        );
+        setActiveTab(data.analysis?.hasObservationOrAnomaly ? 'chat' : 'vehicles');
       } else {
         showToast('error', data.error || 'فشل الاختبار');
       }
@@ -425,6 +627,20 @@ export default function WhatsAppMonitorDashboard() {
     }
     setSimLoading(false);
   };
+
+  const filteredVehicles = useMemo(() => {
+    const q = vehicleSearch.trim().toLowerCase();
+    return vehicles.filter((v) => {
+      const matchBranch = vehicleBranchFilter === 'الكل' || (v.branchName || v.chatName || 'غير محدد') === vehicleBranchFilter;
+      if (!matchBranch) return false;
+      if (!q) return true;
+      const hay = [v.plateNumber, v.carModel, v.branchName, v.chatName, ...(v.partsChanged || []), v.rawMessage]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [vehicles, vehicleBranchFilter, vehicleSearch]);
 
   const filteredOrders = useMemo(() => {
     return orders.filter((o) => {
@@ -466,8 +682,8 @@ export default function WhatsAppMonitorDashboard() {
               <MessageSquare className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="text-lg font-extrabold tracking-tight text-white">راصد واتساب الذكي</h1>
-              <p className="text-xs text-slate-400">تحليل Gemini للرسائل • تنبيهات الطلبات والفروع</p>
+              <h1 className="text-lg font-extrabold tracking-tight text-white">رقيب الصيانة الذكي</h1>
+              <p className="text-xs text-slate-400">دردشة جمناي الخاصة • فحص صور السيارات وقروبات الشركات</p>
             </div>
           </div>
 
@@ -476,31 +692,29 @@ export default function WhatsAppMonitorDashboard() {
             <button
               onClick={() => setActiveTab('setup')}
               className={`px-3 py-1.5 rounded-full text-xs font-bold border flex items-center gap-1.5 transition ${
-                waState.cloudApiConfigured || waState.status === 'connected'
+                waState.status === 'connected'
                   ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
                   : waState.status === 'qr' || waState.status === 'connecting'
                   ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
-                  : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                  : 'bg-slate-800 text-slate-300 border-slate-700 hover:border-emerald-500/40'
               }`}
             >
               <span
                 className={`w-2 h-2 rounded-full ${
-                  waState.cloudApiConfigured || waState.status === 'connected'
+                  waState.status === 'connected'
                     ? 'bg-emerald-400 animate-pulse'
                     : waState.status === 'qr' || waState.status === 'connecting'
                     ? 'bg-amber-400 animate-pulse'
-                    : 'bg-rose-400'
+                    : 'bg-emerald-400'
                 }`}
               />
-              {waState.cloudApiConfigured
-                ? '☁️ Meta Cloud API متصل (24/7)'
-                : waState.status === 'connected'
-                ? `متصل: +${waState.phoneInfo?.number || ''}`
+              {waState.status === 'connected'
+                ? `QR متصل: +${waState.phoneInfo?.number || ''}`
                 : waState.status === 'qr'
                 ? 'امسح رمز QR'
                 : waState.status === 'connecting'
                 ? 'جارٍ الربط...'
-                : 'واتساب غير مربوط'}
+                : 'ربط واتساب وإضافة Chrome'}
             </button>
 
             {/* Firebase Status Pill */}
@@ -527,6 +741,34 @@ export default function WhatsAppMonitorDashboard() {
 
         {/* NAVIGATION TABS */}
         <div className="max-w-7xl mx-auto px-4 pb-2 flex gap-2 overflow-x-auto">
+          <button
+            onClick={() => setActiveTab('chat')}
+            className={`px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 whitespace-nowrap transition ${
+              activeTab === 'chat'
+                ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/20'
+                : 'bg-slate-800/70 text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            <Bot className="w-4 h-4" />
+            <span>الدردشة الخاصة والتنبيهات</span>
+            {openPrivateNotices.length > 0 && (
+              <span className="px-2 py-0.5 text-xs rounded-full bg-rose-500 text-white">{openPrivateNotices.length}</span>
+            )}
+          </button>
+
+          <button
+            onClick={() => setActiveTab('vehicles')}
+            className={`px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 whitespace-nowrap transition ${
+              activeTab === 'vehicles'
+                ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/20'
+                : 'bg-slate-800/70 text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            <Car className="w-4 h-4" />
+            <span>سجل السيارات والصور</span>
+            <span className="px-2 py-0.5 text-xs rounded-full bg-slate-700 text-slate-200">{vehicles.length}</span>
+          </button>
+
           <button
             onClick={() => setActiveTab('alerts')}
             className={`px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 whitespace-nowrap transition ${
@@ -566,7 +808,7 @@ export default function WhatsAppMonitorDashboard() {
             }`}
           >
             <Building2 className="w-4 h-4" />
-            <span>متابعة الفروع</span>
+            <span>الشركات والفروع</span>
             <span className="px-2 py-0.5 text-xs rounded-full bg-slate-700 text-slate-200">{branches.length}</span>
           </button>
 
@@ -579,7 +821,7 @@ export default function WhatsAppMonitorDashboard() {
             }`}
           >
             <QrCode className="w-4 h-4" />
-            <span>ربط واتساب والإعدادات</span>
+            <span>الربط والإعدادات</span>
           </button>
         </div>
       </header>
@@ -603,19 +845,19 @@ export default function WhatsAppMonitorDashboard() {
         {/* SUMMARY STATS */}
         <section className="grid grid-cols-2 md:grid-cols-4 gap-3">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-            <p className="text-xs text-slate-400 font-semibold">تنبيهات قيد المتابعة</p>
-            <p className="text-2xl font-black text-white mt-1">{openAlerts.length}</p>
-            <p className="text-xs text-rose-400 mt-1">منها {urgentAlerts.length} عاجل</p>
+            <p className="text-xs text-slate-400 font-semibold">ملاحظات الدردشة الخاصة</p>
+            <p className="text-2xl font-black text-rose-400 mt-1">{openPrivateNotices.length}</p>
+            <p className="text-xs text-slate-400 mt-1">تنبيهات عامة: {openAlerts.length}</p>
           </div>
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-            <p className="text-xs text-slate-400 font-semibold">الطلبات المفتوحة</p>
-            <p className="text-2xl font-black text-emerald-400 mt-1">{openOrders.length}</p>
-            <p className="text-xs text-slate-400 mt-1">من إجمالي {orders.length} طلب</p>
+            <p className="text-xs text-slate-400 font-semibold">السيارات المفحوصة</p>
+            <p className="text-2xl font-black text-emerald-400 mt-1">{vehicles.length}</p>
+            <p className="text-xs text-slate-400 mt-1">الرسائل المقروءة: {allMessages.length}</p>
           </div>
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-            <p className="text-xs text-slate-400 font-semibold">الرسائل المقروءة</p>
-            <p className="text-2xl font-black text-sky-400 mt-1">{allMessages.length}</p>
-            <p className="text-xs text-slate-400 mt-1">تحليل تلقائي: {settingsInfo.autoAnalyze ? 'مفعل' : 'متوقف'}</p>
+            <p className="text-xs text-slate-400 font-semibold">قواعد العمل الفعّالة</p>
+            <p className="text-2xl font-black text-sky-400 mt-1">{rulesContext.items?.length || 0}</p>
+            <p className="text-xs text-slate-400 mt-1">تُحدّث من الدردشة الخاصة مباشرة</p>
           </div>
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
             <p className="text-xs text-slate-400 font-semibold">محرك Gemini AI</p>
@@ -631,24 +873,447 @@ export default function WhatsAppMonitorDashboard() {
           </div>
         </section>
 
-        {/* WARNING BANNER IF WHATSAPP NOT CONNECTED */}
-        {!waState.cloudApiConfigured && waState.status !== 'connected' && activeTab !== 'setup' && (
-          <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+        {/* QUICK SETUP HINT WHEN NO RULES/CHATS YET */}
+        {waState.status !== 'connected' && vehicles.length === 0 && activeTab !== 'setup' && (
+          <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <QrCode className="w-6 h-6 text-amber-400 shrink-0" />
-              <div>
-                <p className="font-bold text-amber-200 text-sm">حساب واتساب غير مربوط بعد</p>
-                <p className="text-xs text-amber-300/80">
-                  اضغط لربط واتسابك بمسح رمز QR ليبدأ Gemini بقراءة الرسائل واستخراج الطلبات لحظياً.
-                </p>
-              </div>
+              <Camera className="w-5 h-5 text-emerald-400 shrink-0" />
+              <p className="text-xs text-emerald-200">
+                لمراقبة قروبات واتساب والصور الـ 3 تلقائياً: ثبّت <strong>إضافة Chrome</strong> أو جرّب رفع صور سيارة مباشرة من تبويب الإعدادات.
+              </p>
             </div>
             <button
               onClick={() => setActiveTab('setup')}
-              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
+              className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs"
             >
-              ربط واتساب الآن
+              تثبيت الإضافة / تجربة الصور
             </button>
+          </div>
+        )}
+
+        {/* TAB 0: PRIVATE CHAT WITH GEMINI + RULES MEMORY + PROACTIVE ALERTS */}
+        {activeTab === 'chat' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            {/* MAIN CHAT WINDOW */}
+            <div className="lg:col-span-8 bg-slate-900 border border-slate-800 rounded-2xl flex flex-col h-[740px]">
+              <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
+                    <Bot className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-extrabold text-white">الدردشة الخاصة مع جمناي (قواعدك + التنبيهات الغريبة)</h2>
+                    <p className="text-[11px] text-slate-400">
+                      اشرح له عملك وحدّث القواعد أولاً بأول — وسيرسل لك هنا أي ملاحظة أو خطأ يكتشفه في القروبات
+                    </p>
+                  </div>
+                </div>
+                {openPrivateNotices.length > 0 && (
+                  <span className="px-2.5 py-1 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 text-xs font-bold">
+                    {openPrivateNotices.length} ملاحظة تحتاج انتباهك
+                  </span>
+                )}
+              </div>
+
+              {/* MESSAGES STREAM */}
+              <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                {privateChat.length === 0 ? (
+                  <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-6 text-center space-y-4 my-6">
+                    <Bot className="w-12 h-12 text-emerald-400 mx-auto" />
+                    <div className="space-y-1.5 max-w-lg mx-auto">
+                      <h3 className="font-extrabold text-white text-base">مرحباً! أنا جمناي مراقبك الشخصي الخاص</h3>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        تحدث معي هنا كما تتحدث مع موظف متابعة: اشرح لي طبيعة عملك مع قروبات الشركات وصور السيارات (الاستمارة + العداد + القطع)، وعدّل القواعد في أي وقت. وأي خطأ أو نقص أو شيء غريب ألاحظه سأرسله لك هنا فوراً.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap justify-center gap-2 pt-2">
+                      {[
+                        'أهلاً جمناي، عملي عبارة عن صيانة سيارات لعدة شركات، وكل سيارة لها 3 صور (الاستمارة والعداد والقطع) مع نص، وأريدك تراقب النواقص والأخطاء.',
+                        'أضف قاعدة جديدة: إذا تكرر تغيير نفس القطعة لنفس السيارة خلال 30 يوم نبهني فوراً كحالة حرجة.',
+                        'وش القواعد اللي تشتغل عليها حالياً؟'
+                      ].map((prompt, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => handleSendPrivateChat(null, prompt)}
+                          className="text-right px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 max-w-md transition"
+                        >
+                          💬 {prompt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  privateChat.map((m) => {
+                    if (m.role === 'user') {
+                      return (
+                        <div key={m.id} className="flex justify-start">
+                          <div className="max-w-[85%] bg-emerald-600/20 border border-emerald-500/40 rounded-2xl rounded-tr-sm px-4 py-3 space-y-1">
+                            <div className="flex items-center justify-between gap-4 text-[10px] text-emerald-300 font-bold">
+                              <span>أنت</span>
+                              <span>{formatTime(m.createdAt)}</span>
+                            </div>
+                            <p className="text-sm text-white whitespace-pre-line leading-relaxed">{m.text}</p>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    if (m.type === 'alert') {
+                      const isCritical = m.severity === 'critical';
+                      return (
+                        <div key={m.id} className="flex justify-end">
+                          <div
+                            className={`max-w-[92%] w-full md:w-[88%] rounded-2xl p-4 border space-y-2.5 ${
+                              m.resolved
+                                ? 'bg-slate-950/60 border-slate-800 opacity-75'
+                                : isCritical
+                                ? 'bg-rose-950/35 border-rose-500/60 shadow-lg shadow-rose-500/10'
+                                : 'bg-amber-950/30 border-amber-500/50'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold flex items-center gap-1 ${
+                                    isCritical
+                                      ? 'bg-rose-500 text-white'
+                                      : 'bg-amber-500 text-slate-950'
+                                  }`}
+                                >
+                                  <ShieldAlert className="w-3 h-3" />
+                                  {isCritical ? 'تنبيه حرج من جمناي' : 'ملاحظة تلقائية من جمناي'}
+                                </span>
+                                {m.branchName && (
+                                  <span className="px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 text-[11px] font-bold">
+                                    {m.branchName}
+                                  </span>
+                                )}
+                                {m.plateNumber && (
+                                  <span className="px-2 py-0.5 rounded-full bg-slate-800 text-white text-[11px] font-bold">
+                                    لوحة: {m.plateNumber}
+                                  </span>
+                                )}
+                                {m.odometerKm != null && (
+                                  <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 text-[11px]">
+                                    العداد: {m.odometerKm.toLocaleString('en-US')} كم
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-[10px] text-slate-400">{formatTime(m.createdAt)}</span>
+                            </div>
+
+                            {m.title && <p className="text-sm font-extrabold text-white">{m.title}</p>}
+                            <p className="text-sm text-slate-100 leading-relaxed whitespace-pre-line">{m.text}</p>
+
+                            {Array.isArray(m.missingItems) && m.missingItems.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5">
+                                {m.missingItems.map((miss, idx) => (
+                                  <span key={idx} className="px-2 py-0.5 rounded-md bg-rose-500/20 text-rose-200 text-[11px] border border-rose-500/30">
+                                    ناقص: {miss}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setChatInput(
+                                    `بخصوص الملاحظة (${m.plateNumber || m.branchName || m.title}): `
+                                  )
+                                }
+                                className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-sky-300"
+                              >
+                                💬 ناقش جمناي أو أضف استثناء
+                              </button>
+                              {!m.resolved && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleResolvePrivateNotice(m.id)}
+                                  className="px-3 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-xs font-bold text-emerald-300"
+                                >
+                                  ✓ تمت المراجعة
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    // Normal Gemini assistant reply
+                    return (
+                      <div key={m.id} className="flex justify-end">
+                        <div className="max-w-[85%] bg-slate-800/80 border border-slate-700 rounded-2xl rounded-tl-sm px-4 py-3 space-y-2">
+                          <div className="flex items-center justify-between gap-4 text-[10px] text-sky-300 font-bold">
+                            <span className="flex items-center gap-1">
+                              <Sparkles className="w-3 h-3" /> جمناي {m.engine ? `(${m.engine})` : ''}
+                            </span>
+                            <span>{formatTime(m.createdAt)}</span>
+                          </div>
+                          <p className="text-sm text-slate-100 whitespace-pre-line leading-relaxed">{m.text}</p>
+                          {Array.isArray(m.appliedChanges) && m.appliedChanges.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {m.appliedChanges.map((ch, idx) => (
+                                <span
+                                  key={idx}
+                                  className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold"
+                                >
+                                  ✅ {ch}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+                <div ref={chatEndRef} />
+              </div>
+
+              {/* CHAT INPUT */}
+              <form onSubmit={handleSendPrivateChat} className="p-3 border-t border-slate-800 flex gap-2">
+                <input
+                  type="text"
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  placeholder="اشرح لجمناي طبيعة عملك، أضف أو غيّر قاعدة، أو اسأله عن سيارة أو تنبيه..."
+                  className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white outline-none focus:border-emerald-500"
+                />
+                <button
+                  type="submit"
+                  disabled={chatSending || !chatInput.trim()}
+                  className="px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-sm flex items-center gap-2 shrink-0"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>{chatSending ? 'يفكر...' : 'إرسال'}</span>
+                </button>
+              </form>
+            </div>
+
+            {/* RIGHT SIDEBAR: LIVE RULES MEMORY */}
+            <div className="lg:col-span-4 space-y-4">
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+                    <BookOpen className="w-4 h-4 text-emerald-400" />
+                    <span>ذاكرة وقواعد جمناي ({rulesContext.items?.length || 0})</span>
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddRuleBox(!showAddRuleBox)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-emerald-400 flex items-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>قاعدة يدوية</span>
+                  </button>
+                </div>
+
+                <p className="text-[11px] text-slate-400">
+                  كل قاعدة تشرحها لجمناي في الدردشة يحفظها هنا تلقائياً ويطبقها على كل رسالة وصورة تصل من قروبات واتساب.
+                </p>
+
+                {rulesContext.companySummary && (
+                  <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1">
+                    <p className="text-[11px] font-bold text-sky-400">فهم جمناي لطبيعة عملك:</p>
+                    <p className="text-xs text-slate-300 leading-relaxed whitespace-pre-line">
+                      {rulesContext.companySummary}
+                    </p>
+                  </div>
+                )}
+
+                {showAddRuleBox && (
+                  <form onSubmit={handleManualAddRule} className="bg-slate-950 border border-emerald-500/40 rounded-xl p-3 space-y-2">
+                    <input
+                      type="text"
+                      placeholder="عنوان القاعدة (مثال: منع تكرار الزيت)"
+                      value={newRuleTitle}
+                      onChange={(e) => setNewRuleTitle(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white outline-none"
+                    />
+                    <textarea
+                      rows={2}
+                      placeholder="تفاصيل القاعدة التي سيلتزم بها جمناي..."
+                      value={newRuleDetail}
+                      onChange={(e) => setNewRuleDetail(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-white outline-none"
+                    />
+                    <button
+                      type="submit"
+                      className="w-full py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+                    >
+                      حفظ القاعدة في ذاكرة جمناي
+                    </button>
+                  </form>
+                )}
+
+                <div className="space-y-2 max-h-[460px] overflow-y-auto">
+                  {(rulesContext.items || []).map((rule) => (
+                    <div
+                      key={rule.id}
+                      className="bg-slate-950/80 border border-slate-800 rounded-xl p-3 space-y-1"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-xs font-extrabold text-emerald-300">{rule.title}</p>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteRule(rule.id)}
+                          className="text-slate-500 hover:text-rose-400 p-0.5"
+                          title="حذف القاعدة"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-relaxed">{rule.detail}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 0.5: VEHICLES & 3-PHOTO MAINTENANCE LOG */}
+        {activeTab === 'vehicles' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-base font-extrabold flex items-center gap-2">
+                <Car className="w-5 h-5 text-emerald-400" />
+                <span>سجل السيارات المفحوصة بالصور ({filteredVehicles.length})</span>
+              </h2>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute right-3 top-2.5" />
+                  <input
+                    type="text"
+                    placeholder="ابحث برقم اللوحة أو القطعة..."
+                    value={vehicleSearch}
+                    onChange={(e) => setVehicleSearch(e.target.value)}
+                    className="bg-slate-900 border border-slate-700 rounded-xl pr-9 pl-3 py-2 text-xs text-white outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <select
+                  value={vehicleBranchFilter}
+                  onChange={(e) => setVehicleBranchFilter(e.target.value)}
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white outline-none"
+                >
+                  <option value="الكل">جميع الشركات / القروبات</option>
+                  {Array.from(
+                    new Set([...branches, ...vehicles.map((v) => v.branchName || v.chatName).filter(Boolean)])
+                  ).map((b) => (
+                    <option key={b} value={b}>
+                      {b}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('setup')}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5"
+                >
+                  <Camera className="w-4 h-4" />
+                  <span>فحص سيارة بالصور الآن</span>
+                </button>
+              </div>
+            </div>
+
+            {filteredVehicles.length === 0 ? (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center space-y-2">
+                <Car className="w-10 h-10 text-slate-600 mx-auto" />
+                <p className="font-bold text-slate-300 text-sm">لا توجد سجلات سيارات مسجلة بعد</p>
+                <p className="text-xs text-slate-400">
+                  عندما يقرأ جمناي صور (الاستمارة + العداد + القطع) من قروب واتساب أو من اختبار الصور في الإعدادات، ستظهر كل سيارة هنا منظمة.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {filteredVehicles.map((v) => (
+                  <div
+                    key={v.id}
+                    className={`bg-slate-900 border rounded-2xl p-4 space-y-3 ${
+                      v.hasObservationOrAnomaly ? 'border-amber-500/50' : 'border-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <span className="px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 text-[11px] font-bold">
+                          {v.branchName || v.chatName || 'غير محدد'}
+                        </span>
+                        <h3 className="font-extrabold text-white text-sm mt-2">
+                          {v.carModel || 'سيارة غير محددة النوع'}
+                        </h3>
+                        <p className="text-xs text-emerald-400 font-bold">
+                          اللوحة: {v.plateNumber || 'غير واضحة'}
+                        </p>
+                      </div>
+                      <span className="text-[11px] text-slate-400">{formatTime(v.createdAt)}</span>
+                    </div>
+
+                    <div className="bg-slate-950 rounded-xl p-2.5 flex items-center justify-between text-xs">
+                      <span className="text-slate-400">عداد الكيلومترات:</span>
+                      <span className="font-extrabold text-sky-300">
+                        {v.odometerKm != null ? `${Number(v.odometerKm).toLocaleString('en-US')} كم` : 'غير مقروء'}
+                      </span>
+                    </div>
+
+                    {/* 3 Photo Completeness Indicators */}
+                    <div className="grid grid-cols-3 gap-1.5 text-center text-[11px] font-bold">
+                      <div
+                        className={`py-1.5 rounded-lg border ${
+                          v.photosDetected?.istimara
+                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                            : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                        }`}
+                      >
+                        {v.photosDetected?.istimara ? '✅ الاستمارة' : '❌ الاستمارة'}
+                      </div>
+                      <div
+                        className={`py-1.5 rounded-lg border ${
+                          v.photosDetected?.odometer
+                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                            : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                        }`}
+                      >
+                        {v.photosDetected?.odometer ? '✅ العداد' : '❌ العداد'}
+                      </div>
+                      <div
+                        className={`py-1.5 rounded-lg border ${
+                          v.photosDetected?.parts
+                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                            : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                        }`}
+                      >
+                        {v.photosDetected?.parts ? '✅ القطع' : '❌ القطع'}
+                      </div>
+                    </div>
+
+                    {Array.isArray(v.partsChanged) && v.partsChanged.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {v.partsChanged.map((part, idx) => (
+                          <span key={idx} className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-200 text-[11px]">
+                            🔧 {part}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {v.rawMessage && (
+                      <p className="text-xs text-slate-400 line-clamp-2">{v.rawMessage}</p>
+                    )}
+
+                    {v.hasObservationOrAnomaly && v.observationMessage && (
+                      <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-2.5 text-xs text-amber-200">
+                        ⚠️ {v.observationMessage}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -1003,47 +1668,43 @@ export default function WhatsAppMonitorDashboard() {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             {/* WHATSAPP CONNECTION CARDS */}
             <div className="space-y-5">
-              {/* META CLOUD API (24/7 ON VERCEL) */}
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+              {/* CHROME EXTENSION FOR WHATSAPP GROUPS + 3 PHOTOS */}
+              <div className="bg-slate-900 border border-emerald-500/40 rounded-2xl p-5 space-y-3">
                 <div className="flex items-center justify-between">
                   <h2 className="text-base font-extrabold text-white flex items-center gap-2">
-                    <span>☁️ الربط السحابي الرسمي (Meta Cloud API — 24/7)</span>
+                    <span>🧩 ربط قروبات واتساب والصور (إضافة Chrome المجانية)</span>
                   </h2>
-                  <span
-                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                      waState.cloudApiConfigured
-                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                        : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                    }`}
-                  >
-                    {waState.cloudApiConfigured ? 'مفعل ويعمل 24/7' : 'بانتظار مفاتيح Meta في Vercel'}
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                    بدون Meta وبدون اشتراك
                   </span>
                 </div>
 
-                <p className="text-xs text-slate-400">
-                  يعمل مباشرة على استضافة Vercel طوال اليوم بدون تشغيل جهازك. في لوحة مطوري Meta ضع القيم التالية داخل قسم <strong>WhatsApp &gt; Configuration</strong>:
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  تعمل على <code className="bg-slate-950 px-1.5 py-0.5 rounded text-emerald-300" dir="ltr">web.whatsapp.com</code> فتقرأ قروبات الشركات وتلتقط الصور الثلاث (الاستمارة + العداد + القطع) والنص وترسلها لجمناي تلقائياً.
                 </p>
 
-                <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2 text-xs" dir="ltr">
-                  <div>
-                    <span className="text-slate-400 block mb-0.5">Callback URL (Webhook):</span>
-                    <code className="text-emerald-300 break-all select-all">
-                      https://sgel-delta.vercel.app/api/whatsapp/webhook
+                <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2 text-xs">
+                  <p className="font-bold text-emerald-400">خطوات التثبيت مرة واحدة (30 ثانية):</p>
+                  <ol className="list-decimal list-inside space-y-1 text-slate-300">
+                    <li>افتح في متصفح Chrome العنوان: <code className="bg-slate-900 px-1.5 py-0.5 rounded text-sky-300 select-all" dir="ltr">chrome://extensions</code></li>
+                    <li>فعّل خيار <strong>وضع المطور (Developer mode)</strong> أعلى الزاوية.</li>
+                    <li>اضغط <strong>تحميل إضافة غير محزومة (Load unpacked)</strong> واختر مجلد:</li>
+                  </ol>
+                  <div className="flex items-center gap-2 bg-slate-900 border border-slate-700 rounded-lg p-2" dir="ltr">
+                    <code className="text-[11px] text-amber-300 flex-1 break-all select-all">
+                      c:\Users\HP\Desktop\مشاريعي\سجل\chrome-extension
                     </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText('c:\\Users\\HP\\Desktop\\مشاريعي\\سجل\\chrome-extension');
+                        showToast('success', 'تم نسخ مسار مجلد الإضافة');
+                      }}
+                      className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-white text-[11px] flex items-center gap-1"
+                    >
+                      <Copy className="w-3 h-3" /> نسخ
+                    </button>
                   </div>
-                  <div>
-                    <span className="text-slate-400 block mb-0.5">Verify Token:</span>
-                    <code className="text-sky-300 select-all">
-                      {waState.verifyToken || 'sgel_wa_verify_2026'}
-                    </code>
-                  </div>
-                </div>
-
-                <div className="text-[11px] text-slate-400 space-y-1">
-                  <p>وفي <strong>Vercel &gt; Settings &gt; Environment Variables</strong> أضف المتغيرات:</p>
-                  <p dir="ltr" className="text-slate-300 font-mono">
-                    WHATSAPP_ACCESS_TOKEN • WHATSAPP_PHONE_NUMBER_ID • WHATSAPP_VERIFY_TOKEN
-                  </p>
                 </div>
               </div>
 
@@ -1172,57 +1833,75 @@ export default function WhatsAppMonitorDashboard() {
                 </button>
               </form>
 
-              {/* Test / Simulator */}
+              {/* Multi-Photo Vehicle Analyzer & Simulator */}
               <form onSubmit={handleSimulateMessage} className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
                 <h2 className="text-base font-extrabold flex items-center gap-2">
-                  <FlaskConical className="w-5 h-5 text-sky-400" />
-                  <span>تجربة تحليل رسالة بـ Gemini الآن</span>
+                  <Camera className="w-5 h-5 text-sky-400" />
+                  <span>فحص سيارة بالصور والنص (الاستمارة + العداد + القطع)</span>
                 </h2>
-                <div className="flex flex-wrap gap-1.5">
-                  {SAMPLE_TEST_MESSAGES.map((s, idx) => (
-                    <button
-                      type="button"
-                      key={idx}
-                      onClick={() => {
-                        setSimSender(s.sender);
-                        setSimPhone(s.phone);
-                        setSimText(s.text);
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300"
-                    >
-                      نموذج {idx + 1}: {s.sender}
-                    </button>
-                  ))}
-                </div>
+                <p className="text-xs text-slate-400">
+                  ارفع صور السيارة (من الجوال أو الكمبيوتر) مع النص ليقرأها Gemini Vision ويطبق قواعدك ويرسل أي ملاحظة للدردشة الخاصة.
+                </p>
                 <div className="grid grid-cols-2 gap-2">
                   <input
                     type="text"
-                    placeholder="اسم العميل"
+                    placeholder="اسم القروب / الشركة"
+                    value={simGroupName}
+                    onChange={(e) => setSimGroupName(e.target.value)}
+                    className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white outline-none"
+                  />
+                  <input
+                    type="text"
+                    placeholder="اسم الفني / المرسل"
                     value={simSender}
                     onChange={(e) => setSimSender(e.target.value)}
                     className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white outline-none"
                   />
-                  <input
-                    type="text"
-                    placeholder="رقم الجوال"
-                    value={simPhone}
-                    onChange={(e) => setSimPhone(e.target.value)}
-                    className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white outline-none"
-                  />
                 </div>
+
+                <label className="flex flex-col items-center justify-center gap-1.5 border-2 border-dashed border-slate-700 hover:border-emerald-500 rounded-xl p-4 cursor-pointer bg-slate-950/60 transition">
+                  <Upload className="w-5 h-5 text-emerald-400" />
+                  <span className="text-xs font-bold text-slate-200">اضغط لاختيار صور السيارة (الاستمارة، العداد، القطع)</span>
+                  <span className="text-[11px] text-slate-500">يمكنك تحديد عدة صور معاً (حتى 6 صور)</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    onChange={handlePhotoFilesSelected}
+                    className="hidden"
+                  />
+                </label>
+
+                {simPhotos.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {simPhotos.map((p, idx) => (
+                      <div key={idx} className="relative w-16 h-16 rounded-lg overflow-hidden border border-slate-700">
+                        <img src={p.base64} alt={p.name} className="w-full h-full object-cover" />
+                        <button
+                          type="button"
+                          onClick={() => setSimPhotos((prev) => prev.filter((_, i) => i !== idx))}
+                          className="absolute top-0.5 right-0.5 bg-slate-950/80 text-rose-400 rounded-full p-0.5"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <textarea
                   rows={2}
-                  placeholder="اكتب نص رسالة واتساب لتجربة استخراج الطلب والفرع واقتراح الرد..."
+                  placeholder="النص تحت الصور (مثال: تم تغيير فحمات أمامية + زيت مكينة مع السيفون)..."
                   value={simText}
                   onChange={(e) => setSimText(e.target.value)}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-xs text-white outline-none focus:border-sky-500"
                 />
                 <button
                   type="submit"
-                  disabled={simLoading || !simText.trim()}
-                  className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-bold"
+                  disabled={simLoading || (!simText.trim() && simPhotos.length === 0)}
+                  className="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-bold"
                 >
-                  {simLoading ? 'جارٍ التحليل والحفظ...' : 'تحليل الرسالة وحفظها في التنبيهات'}
+                  {simLoading ? 'جارٍ قراءة الصور وتطبيق القواعد...' : 'تحليل الصور والنص بـ Gemini Vision'}
                 </button>
               </form>
 
