@@ -52,6 +52,7 @@ function createWhatsAppManager() {
     phoneInfo: null,
     sock: null,
     manualDisconnect: false,
+    startedAt: Date.now(),
     messages: [],
     logs: [],
     groupNames: new Map(),
@@ -237,8 +238,9 @@ function createWhatsAppManager() {
             this.messages = [record, ...this.messages].slice(0, 150);
             pushMessageToFirebase(record);
 
-            // Batch consecutive photos + text from the same sender/chat within 6 seconds
-            if (!fromMe && type === 'notify') {
+            // Batch consecutive photos + text from the same sender/chat (1.2s for text, 3.5s for photos)
+            const isFreshAppend = type === 'append' && ts >= (this.startedAt - 15000);
+            if (!fromMe && (type === 'notify' || isFreshAppend)) {
               const cfg = readAppConfig();
               if (cfg.autoAnalyze) {
                 const batchKey = `${chatJid}::${phone}`;
@@ -262,6 +264,8 @@ function createWhatsAppManager() {
                 if (text) batch.texts.push(text);
                 if (imageData && batch.images.length < 6) batch.images.push(imageData);
                 batch.msgIds.push(msgId);
+
+                const waitMs = batch.images.length > 0 ? 3500 : 1200;
 
                 batch.timer = setTimeout(async () => {
                   this.pendingBatches.delete(batchKey);
@@ -360,30 +364,37 @@ function createWhatsAppManager() {
                       });
                     }
 
-                    if (analysis.hasObservationOrAnomaly && analysis.observationMessage) {
-                      await pushPrivateChatMessageToFirebase({
-                        id: `pchat_${now}_${Math.random().toString(36).slice(2, 5)}`,
-                        role: 'assistant',
-                        type: 'alert',
-                        severity: analysis.observationSeverity || 'warning',
-                        chatJid: batch.chatJid,
-                        title: analysis.alertTitle || `تنبيه من ${batch.chatName}`,
-                        text: analysis.observationMessage,
-                        branchName: analysis.branchName || batch.chatName || '',
-                        plateNumber: analysis.plateNumber || '',
-                        carModel: analysis.carModel || '',
-                        odometerKm: analysis.odometerKm ?? null,
-                        missingItems: analysis.missingItems || [],
-                        suggestedReply: analysis.suggestedReply || '',
-                        resolved: false,
-                        createdAt: now
-                      });
-                      this.addLog(`ملاحظة في الدردشة الخاصة: ${analysis.alertTitle || batch.chatName}`);
-                    }
+                    const isAlertNotice = Boolean(analysis.hasObservationOrAnomaly && analysis.observationMessage);
+                    await pushPrivateChatMessageToFirebase({
+                      id: `pchat_${now}_${Math.random().toString(36).slice(2, 5)}`,
+                      role: 'assistant',
+                      type: isAlertNotice ? 'alert' : 'incoming',
+                      severity: isAlertNotice ? (analysis.observationSeverity || 'warning') : 'info',
+                      chatJid: batch.chatJid,
+                      title: isAlertNotice
+                        ? (analysis.alertTitle || `تنبيه من ${batch.chatName}`)
+                        : `📩 رسالة جديدة من ${batch.isGroup ? batch.chatName : batch.senderName}`,
+                      text: isAlertNotice
+                        ? analysis.observationMessage
+                        : `المرسل: ${batch.senderName}\nالنص: "${combinedText || `[${batch.images.length} صور]`}"\nالتصنيف: ${analysis.intent} (${analysis.branchName || 'غير محدد'})${analysis.suggestedReply ? `\nالرد المقترح: ${analysis.suggestedReply}` : ''}`,
+                      branchName: analysis.branchName || batch.chatName || '',
+                      plateNumber: analysis.plateNumber || '',
+                      carModel: analysis.carModel || '',
+                      odometerKm: analysis.odometerKm ?? null,
+                      missingItems: analysis.missingItems || [],
+                      suggestedReply: analysis.suggestedReply || '',
+                      resolved: false,
+                      createdAt: now
+                    });
+                    this.addLog(
+                      isAlertNotice
+                        ? `ملاحظة في الدردشة الخاصة: ${analysis.alertTitle || batch.chatName}`
+                        : `تم إبلاغك في الدردشة الخاصة برسالة من ${batch.chatName}`
+                    );
                   } catch (batchErr) {
                     this.addLog(`خطأ أثناء تحليل دفعة ${batch.chatName}: ${batchErr.message}`);
                   }
-                }, 6000);
+                }, waitMs);
 
                 this.pendingBatches.set(batchKey, batch);
               }

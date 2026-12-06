@@ -8,10 +8,10 @@
 
 const DEFAULT_BRANCHES = ['الفرع الرئيسي', 'فرع الرياض', 'فرع جدة', 'فرع الدمام'];
 const CANDIDATE_MODELS = [
-  'gemini-3.8-flash',
-  'gemini-3.5-flash',
   'gemini-3.5-flash-lite',
-  'gemini-flash-latest'
+  'gemini-3.1-flash-lite',
+  'gemini-3.8-flash',
+  'gemini-3.5-flash'
 ];
 
 function normalizeArabic(str) {
@@ -52,6 +52,9 @@ async function callGeminiJson({ systemPrompt, userParts, apiKey, temperature = 0
     return { ok: false, reason: 'no-key', data: null, model: null };
   }
 
+  const hasImages = Array.isArray(userParts) && userParts.length > 1;
+  const timeoutMs = hasImages ? 18000 : 7500;
+
   for (const model of CANDIDATE_MODELS) {
     try {
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
@@ -67,7 +70,8 @@ async function callGeminiJson({ systemPrompt, userParts, apiKey, temperature = 0
             temperature,
             responseMimeType: 'application/json'
           }
-        })
+        }),
+        signal: AbortSignal.timeout(timeoutMs)
       });
 
       if (res.ok) {
@@ -79,11 +83,10 @@ async function callGeminiJson({ systemPrompt, userParts, apiKey, temperature = 0
       }
 
       if (res.status === 429 || res.status === 503) {
-        await new Promise((r) => setTimeout(r, 300));
         continue;
       }
     } catch {
-      // Try next candidate model
+      // Try next candidate model immediately
     }
   }
 

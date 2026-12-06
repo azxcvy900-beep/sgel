@@ -28,16 +28,6 @@ export async function POST(request) {
     const cfg = readAppConfig();
     const apiKey = clientApiKey || cfg.geminiApiKey || '';
 
-    const [rulesContext, vehicleHistory, recentOrders, recentAlerts, recentMessages, chatHistory] =
-      await Promise.all([
-        getRulesContextFromFirebase(),
-        getRecentVehicleRecordsFromFirebase(20),
-        getRecentOrdersFromFirebase(15),
-        getRecentAlertsFromFirebase(15),
-        getRecentMessagesFromFirebase(15),
-        getRecentPrivateChatFromFirebase(20)
-      ]);
-
     const userMsgId = `pchat_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
     const userRecord = {
       id: userMsgId,
@@ -46,7 +36,23 @@ export async function POST(request) {
       text: message,
       createdAt: Date.now()
     };
-    await pushPrivateChatMessageToFirebase(userRecord);
+
+    const [
+      rulesContext,
+      vehicleHistory,
+      recentOrders,
+      recentAlerts,
+      recentMessages,
+      chatHistory
+    ] = await Promise.all([
+      getRulesContextFromFirebase(),
+      getRecentVehicleRecordsFromFirebase(20),
+      getRecentOrdersFromFirebase(15),
+      getRecentAlertsFromFirebase(15),
+      getRecentMessagesFromFirebase(15),
+      getRecentPrivateChatFromFirebase(20),
+      pushPrivateChatMessageToFirebase(userRecord)
+    ]);
 
     const aiRes = await chatWithGeminiMonitor({
       userMessage: message,

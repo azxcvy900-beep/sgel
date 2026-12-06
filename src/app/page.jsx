@@ -319,7 +319,7 @@ export default function WhatsAppMonitorDashboard() {
   const urgentAlerts = useMemo(() => openAlerts.filter((a) => a.urgency === 'عاجل'), [openAlerts]);
   const openOrders = useMemo(() => orders.filter((o) => o.status !== 'مكتمل'), [orders]);
   const openPrivateNotices = useMemo(
-    () => privateChat.filter((m) => m.type === 'alert' && !m.resolved),
+    () => privateChat.filter((m) => (m.type === 'alert' || m.type === 'incoming') && !m.resolved),
     [privateChat]
   );
 
@@ -959,14 +959,17 @@ export default function WhatsAppMonitorDashboard() {
                       );
                     }
 
-                    if (m.type === 'alert') {
-                      const isCritical = m.severity === 'critical';
+                    if (m.type === 'alert' || m.type === 'incoming') {
+                      const isIncomingInfo = m.type === 'incoming';
+                      const isCritical = !isIncomingInfo && m.severity === 'critical';
                       return (
                         <div key={m.id} className="flex justify-end">
                           <div
                             className={`max-w-[92%] w-full md:w-[88%] rounded-2xl p-4 border space-y-2.5 ${
                               m.resolved
                                 ? 'bg-slate-950/60 border-slate-800 opacity-75'
+                                : isIncomingInfo
+                                ? 'bg-sky-950/30 border-sky-500/45 shadow-lg shadow-sky-500/5'
                                 : isCritical
                                 ? 'bg-rose-950/35 border-rose-500/60 shadow-lg shadow-rose-500/10'
                                 : 'bg-amber-950/30 border-amber-500/50'
@@ -976,13 +979,19 @@ export default function WhatsAppMonitorDashboard() {
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span
                                   className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold flex items-center gap-1 ${
-                                    isCritical
+                                    isIncomingInfo
+                                      ? 'bg-sky-500 text-slate-950'
+                                      : isCritical
                                       ? 'bg-rose-500 text-white'
                                       : 'bg-amber-500 text-slate-950'
                                   }`}
                                 >
                                   <ShieldAlert className="w-3 h-3" />
-                                  {isCritical ? 'تنبيه حرج من جمناي' : 'ملاحظة تلقائية من جمناي'}
+                                  {isIncomingInfo
+                                    ? 'إبلاغ تلقائي برسالة واردة'
+                                    : isCritical
+                                    ? 'تنبيه حرج من جمناي'
+                                    : 'ملاحظة تلقائية من جمناي'}
                                 </span>
                                 {m.branchName && (
                                   <span className="px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 text-[11px] font-bold">

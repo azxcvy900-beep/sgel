@@ -162,27 +162,30 @@ export async function POST(request) {
         await pushAlertToFirebase(savedAlert);
       }
 
-      // Post proactive alert/observation straight into the Private Chat with Gemini!
-      if (analysis.hasObservationOrAnomaly && analysis.observationMessage) {
-        savedPrivateNotice = {
-          id: `pchat_${now}_${Math.random().toString(36).slice(2, 5)}`,
-          role: 'assistant',
-          type: 'alert',
-          severity: analysis.observationSeverity || 'warning',
-          chatJid: resolvedJid,
-          title: analysis.alertTitle || `تنبيه تلقائي (${analysis.branchName || chatName || 'قروب'})`,
-          text: analysis.observationMessage,
-          branchName: analysis.branchName || chatName || '',
-          plateNumber: analysis.plateNumber || '',
-          carModel: analysis.carModel || '',
-          odometerKm: analysis.odometerKm ?? null,
-          missingItems: analysis.missingItems || [],
-          suggestedReply: analysis.suggestedReply || '',
-          resolved: false,
-          createdAt: now
-        };
-        await pushPrivateChatMessageToFirebase(savedPrivateNotice);
-      }
+      // Post proactive alert or incoming message summary straight into Private Chat with Gemini!
+      const isAlertNotice = Boolean(analysis.hasObservationOrAnomaly && analysis.observationMessage);
+      savedPrivateNotice = {
+        id: `pchat_${now}_${Math.random().toString(36).slice(2, 5)}`,
+        role: 'assistant',
+        type: isAlertNotice ? 'alert' : 'incoming',
+        severity: isAlertNotice ? (analysis.observationSeverity || 'warning') : 'info',
+        chatJid: resolvedJid,
+        title: isAlertNotice
+          ? (analysis.alertTitle || `تنبيه تلقائي (${analysis.branchName || chatName || 'واتساب'})`)
+          : `📩 رسالة جديدة من ${chatName || senderName}`,
+        text: isAlertNotice
+          ? analysis.observationMessage
+          : `النص: "${cleanText || `[${imageList.length} صور]`}"\nالتصنيف: ${analysis.intent} (${analysis.branchName || 'غير محدد'})${analysis.suggestedReply ? `\nالرد المقترح: ${analysis.suggestedReply}` : ''}`,
+        branchName: analysis.branchName || chatName || '',
+        plateNumber: analysis.plateNumber || '',
+        carModel: analysis.carModel || '',
+        odometerKm: analysis.odometerKm ?? null,
+        missingItems: analysis.missingItems || [],
+        suggestedReply: analysis.suggestedReply || '',
+        resolved: false,
+        createdAt: now
+      };
+      await pushPrivateChatMessageToFirebase(savedPrivateNotice);
     }
 
     return NextResponse.json(
