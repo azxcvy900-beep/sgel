@@ -1,37 +1,23 @@
 {
-  "name": "مركز الأسعار",
-  "short_name": "الأسعار",
-  "description": "تسعير سريع - اختر الشركة والمنتج لعرض السعر فوراً",
+  "name": "راصد واتساب الذكي",
+  "short_name": "راصد واتساب",
+  "description": "ربط واتساب ويب مع Gemini لقراءة الرسائل وتنبيهات متابعة الطلبات والفروع",
   "start_url": "/",
   "display": "standalone",
-  "orientation": "portrait-primary",
-  "background_color": "#1e3a5f",
-  "theme_color": "#2563eb",
+  "background_color": "#0f172a",
+  "theme_color": "#059669",
   "lang": "ar",
   "dir": "rtl",
-  "categories": ["business", "productivity"],
   "icons": [
     {
       "src": "/icon-192.png",
       "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "any maskable"
+      "type": "image/png"
     },
     {
       "src": "/icon-512.png",
       "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any maskable"
-    }
-  ],
-  "screenshots": [],
-  "shortcuts": [
-    {
-      "name": "البحث عن سعر",
-      "short_name": "بحث",
-      "description": "ابحث عن سعر منتج",
-      "url": "/",
-      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+      "type": "image/png"
     }
   ]
 }

@@ -1,10 +1,13 @@
 {
   "rules": {
-    "pricing_hub": {
+    "whatsapp_monitor": {
       ".read": true,
       ".write": true,
-      "products": {
-        ".indexOn": ["code", "category", "updatedAt"]
+      "orders": {
+        ".indexOn": ["createdAt", "branchName", "status"]
+      },
+      "alerts": {
+        ".indexOn": ["createdAt", "resolved", "urgency"]
       }
     }
   }
