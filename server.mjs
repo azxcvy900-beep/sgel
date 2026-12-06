@@ -18,9 +18,12 @@ import {
   getBranchesFromFirebase
 } from './src/lib/firebaseServer.js';
 
-const baileys = baileysPkg.default || baileysPkg;
-const makeWASocket = baileys.makeWASocket || baileys.default;
-const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, downloadMediaMessage } = baileys;
+const makeWASocket = baileysPkg.makeWASocket || baileysPkg.default;
+const useMultiFileAuthState = baileysPkg.useMultiFileAuthState || baileysPkg.default?.useMultiFileAuthState;
+const DisconnectReason = baileysPkg.DisconnectReason || baileysPkg.default?.DisconnectReason;
+const fetchLatestBaileysVersion = baileysPkg.fetchLatestBaileysVersion || baileysPkg.default?.fetchLatestBaileysVersion;
+const fetchLatestWaWebVersion = baileysPkg.fetchLatestWaWebVersion || baileysPkg.default?.fetchLatestWaWebVersion;
+const downloadMediaMessage = baileysPkg.downloadMediaMessage || baileysPkg.default?.downloadMediaMessage;
 
 const dev = process.env.NODE_ENV !== 'production';
 const port = parseInt(process.env.PORT || '3000', 10);
@@ -89,8 +92,14 @@ function createWhatsAppManager() {
         const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
         let version;
         try {
-          const vRes = await fetchLatestBaileysVersion();
-          version = vRes.version;
+          if (typeof fetchLatestWaWebVersion === 'function') {
+            const wRes = await fetchLatestWaWebVersion();
+            if (wRes?.version && wRes?.isLatest) version = wRes.version;
+          }
+          if (!version && typeof fetchLatestBaileysVersion === 'function') {
+            const vRes = await fetchLatestBaileysVersion();
+            version = vRes?.version;
+          }
         } catch {
           version = undefined;
         }
@@ -99,7 +108,7 @@ function createWhatsAppManager() {
           ...(version ? { version } : {}),
           auth: state,
           logger: pino({ level: 'silent' }),
-          browser: ['راصد واتساب الذكي', 'Chrome', '120.0.0'],
+          browser: ['Ubuntu', 'Chrome', '22.04'],
           syncFullHistory: false
         });
 
