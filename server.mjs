@@ -366,6 +366,7 @@ function createWhatsAppManager() {
                         role: 'assistant',
                         type: 'alert',
                         severity: analysis.observationSeverity || 'warning',
+                        chatJid: batch.chatJid,
                         title: analysis.alertTitle || `تنبيه من ${batch.chatName}`,
                         text: analysis.observationMessage,
                         branchName: analysis.branchName || batch.chatName || '',

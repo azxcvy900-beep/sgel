@@ -119,3 +119,44 @@ export async function getRecentPrivateChatFromFirebase(limit = 30) {
     .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
     .slice(-limit);
 }
+
+export async function getRecentOrdersFromFirebase(limit = 20) {
+  const data = await rtdbGet('orders');
+  if (!data || typeof data !== 'object') return [];
+  return Object.values(data)
+    .filter(Boolean)
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+    .slice(0, limit);
+}
+
+export async function getRecentAlertsFromFirebase(limit = 20) {
+  const data = await rtdbGet('alerts');
+  if (!data || typeof data !== 'object') return [];
+  return Object.values(data)
+    .filter(Boolean)
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+    .slice(0, limit);
+}
+
+export async function getRecentMessagesFromFirebase(limit = 25) {
+  const data = await rtdbGet('messages');
+  if (!data || typeof data !== 'object') return [];
+  return Object.values(data)
+    .filter(Boolean)
+    .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+    .slice(0, limit);
+}
+
+export async function patchFirebaseNode(path, patch) {
+  try {
+    const res = await fetch(`${RTDB_BASE}/${path}.json`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch)
+    });
+    return res.ok;
+  } catch (err) {
+    console.warn(`Firebase PATCH ${path} error:`, err.message);
+    return false;
+  }
+}

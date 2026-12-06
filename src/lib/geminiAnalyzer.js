@@ -7,7 +7,12 @@
  */
 
 const DEFAULT_BRANCHES = ['الفرع الرئيسي', 'فرع الرياض', 'فرع جدة', 'فرع الدمام'];
-const CANDIDATE_MODELS = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+const CANDIDATE_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-flash-latest'
+];
 
 function normalizeArabic(str) {
   return String(str || '')
@@ -73,8 +78,9 @@ async function callGeminiJson({ systemPrompt, userParts, apiKey, temperature = 0
         return { ok: true, data: parsed, model };
       }
 
-      if (res.status === 429) {
-        return { ok: false, reason: 'quota', data: null, model };
+      if (res.status === 429 || res.status === 503) {
+        await new Promise((r) => setTimeout(r, 300));
+        continue;
       }
     } catch {
       // Try next candidate model
@@ -252,7 +258,9 @@ export async function chatWithGeminiMonitor({
   userMessage,
   rulesContext,
   vehicleHistory = [],
+  recentOrders = [],
   recentAlerts = [],
+  recentMessages = [],
   chatHistory = [],
   apiKey = ''
 }) {
@@ -260,44 +268,74 @@ export async function chatWithGeminiMonitor({
 
   const vehiclesSummary = Array.isArray(vehicleHistory) && vehicleHistory.length > 0
     ? vehicleHistory
-        .slice(0, 25)
+        .slice(0, 20)
         .map(
           (v) =>
-            `- [${v.createdAt ? new Date(v.createdAt).toLocaleString('ar-SA') : ''}] الشركة/القروب: ${v.branchName || v.chatName || 'غير محدد'} | اللوحة: ${v.plateNumber || 'غير واضحة'} | السيارة: ${v.carModel || '-'} | العداد: ${v.odometerKm ?? 'غير مقروء'} كم | القطع: ${(v.partsChanged || []).join('، ') || '-'} | النواقص: ${(v.missingItems || []).join('، ') || 'لا يوجد'} | الملاحظة: ${v.observationMessage || 'سليم'}`
+            `- [${v.createdAt ? new Date(v.createdAt).toLocaleString('ar-SA') : ''}] الشركة/القروب: ${v.branchName || v.chatName || 'غير محدد'} | اللوحة: ${v.plateNumber || 'غير واضحة'} | السيارة: ${v.carModel || '-'} | العداد: ${v.odometerKm ?? 'غير مقروء'} كم | القطع: ${(v.partsChanged || []).join('، ') || '-'} | الملاحظة: ${v.observationMessage || 'سليم'}`
         )
         .join('\n')
-    : 'لا توجد سجلات سيارات محفوظة بعد.';
+    : 'لا توجد سجلات سيارات مصورة محفوظة بعد.';
+
+  const ordersSummary = Array.isArray(recentOrders) && recentOrders.length > 0
+    ? recentOrders
+        .slice(0, 15)
+        .map(
+          (o) =>
+            `- [chatJid: ${o.chatJid}] العميل: ${o.customerName || o.phone} | الفرع: ${o.branchName || 'غير محدد'} | الحالة: ${o.status} | الاستعجال: ${o.urgency} | الملخص: ${o.itemsSummary || o.rawMessage} | تم الرد: ${o.replied ? 'نعم' : 'لا'}`
+        )
+        .join('\n')
+    : 'لا توجد طلبات مسجلة حتى الآن.';
 
   const alertsSummary = Array.isArray(recentAlerts) && recentAlerts.length > 0
     ? recentAlerts
-        .slice(0, 12)
-        .map((a) => `- (${a.urgency || 'متوسط'}) ${a.title}: ${a.reason} [${a.branchName || ''}]`)
+        .slice(0, 15)
+        .map(
+          (a) =>
+            `- [chatJid: ${a.chatJid}] (${a.urgency || 'متوسط'}) ${a.title}: ${a.reason} | المرسل: ${a.senderName || a.phone} | مغلق: ${a.resolved ? 'نعم' : 'لا'}`
+        )
         .join('\n')
-    : 'لا توجد تنبيهات سابقة.';
+    : 'لا توجد تنبيهات مسجلة.';
+
+  const messagesSummary = Array.isArray(recentMessages) && recentMessages.length > 0
+    ? recentMessages
+        .slice(0, 15)
+        .map(
+          (m) =>
+            `- [chatJid: ${m.chatJid}] ${m.fromMe ? 'نحن (صادر)' : `${m.chatName || m.senderName} (${m.phone || ''})`}: "${m.text}"`
+        )
+        .join('\n')
+    : 'لا توجد رسائل واتساب واردة بعد.';
 
   const conversationLines = Array.isArray(chatHistory) && chatHistory.length > 0
     ? chatHistory
         .slice(-14)
-        .map((m) => `${m.role === 'user' ? 'صاحب العمل' : m.type === 'alert' ? 'جمناي (تنبيه تلقائي)' : 'جمناي'}: ${m.text}`)
+        .map((m) => `${m.role === 'user' ? 'صاحب العمل' : m.type === 'alert' ? `جمناي (تنبيه تلقائي${m.chatJid ? ` [chatJid: ${m.chatJid}]` : ''})` : 'جمناي'}: ${m.text}`)
         .join('\n')
     : '';
 
   const systemPrompt = `أنت "جمناي - المراقب الخاص" لصاحب العمل. هذه دردشة خاصة ومباشرة بينك وبينه فقط.
-وظيفتك المزدوجة في هذه الدردشة:
-1. الاستماع لشرح صاحب العمل عن طبيعة عمله (قروبات الشركات، صيانة السيارات، صور الاستمارة والعداد والقطع، الأسعار، الاستثناءات، القواعد المتغيرة باستمرار)، وحفظ وتحديث هذه القواعد فوراً في ذاكرتك الدائمة لكي تطبقها على كل رسالة وصورة تصل من واتساب مستقبلاً.
-2. الإجابة على استفساراته حول السيارات والشركات والملاحظات والتنبيهات الغريبة التي أرسلتها له في هذه الدردشة.
+وظيفتك الثلاثية في هذه الدردشة:
+1. الاستماع لشرح صاحب العمل عن طبيعة عمله وتحديث القواعد فوراً في ذاكرتك الدائمة (لتطبيقها على كل رسالة وصورة تصل من واتساب مستقبلاً).
+2. الإجابة بدقة عن أي استفسار حول **الطلبات، التنبيهات، رسائل الواتساب، وسجل السيارات** بالاعتماد على البيانات الحقيقية المرفقة أدناه (لا تقل أبداً إنه لا توجد طلبات إذا كانت موجودة في السجل أدناه!).
+3. **تنفيذ أوامر الرد على واتساب:** إذا قال لك صاحب العمل "رد عليه..." أو "قله..." أو "أرسل لـ ... رسالة كذا"، ابحث عن \`chatJid\` الصحيح للشخص أو القروب المقصود من أحدث تنبيه/طلب/رسالة، وأدرج الأمر في \`whatsappActions\` ليُرسل الرد عبر واتساب فوراً!
 
 ${rulesBlock}
 
-أحدث سجل السيارات المفحوصة:
-${vehiclesSummary}
+أحدث الطلبات المسجلة:
+${ordersSummary}
 
-أحدث التنبيهات المسجلة:
+أحدث التنبيهات:
 ${alertsSummary}
+
+أحدث رسائل واتساب:
+${messagesSummary}
+
+أحدث سجل السيارات المصورة:
+${vehiclesSummary}
 
 أرجع JSON فقط بهذا الشكل الدقيق:
 {
-  "reply": "ردك المباشر والودود والدقيق لصاحب العمل بالعربية. إذا عدّلت قاعدة أو أضفتها، لخّص له ما تم اعتماده بوضوح.",
+  "reply": "ردك المباشر والودود والدقيق لصاحب العمل بالعربية.",
   "companySummaryUpdate": "نص محدّث شامل لطبيعة العمل إذا شرح لك صاحب العمل تفاصيل جديدة عن عمله، وإلا null",
   "rulesUpdates": [
     {
@@ -306,9 +344,18 @@ ${alertsSummary}
       "title": "عنوان القاعدة باختصار",
       "detail": "نص القاعدة الدقيق الذي ستلتزم به عند فحص الرسائل والصور"
     }
+  ],
+  "whatsappActions": [
+    {
+      "chatJid": "معرف chatJid الدقيق من السجلات أعلاه",
+      "recipientName": "اسم الشخص أو القروب",
+      "text": "نص الرسالة المهذبة الجاهزة للإرسال عبر واتساب كما أمر صاحب العمل"
+    }
   ]
 }
-ملاحظة: إذا كانت رسالة المستخدم مجرد سؤال أو استفسار ولا تتضمن قاعدة جديدة أو تعديل قاعدة، اجعل "rulesUpdates": [] و "companySummaryUpdate": null.`;
+ملاحظات:
+- إذا لم يأمر صاحب العمل بإرسال رسالة واتساب، اجعل "whatsappActions": [].
+- إذا لم تتضمن الرسالة قاعدة جديدة أو تعديل قاعدة، اجعل "rulesUpdates": [] و "companySummaryUpdate": null.`;
 
   const userPrompt = `${conversationLines ? `سياق الدردشة الخاصة السابقة:\n${conversationLines}\n\n` : ''}رسالة صاحب العمل الآن: "${userMessage}"`;
 
@@ -316,18 +363,19 @@ ${alertsSummary}
     systemPrompt,
     userParts: [{ text: userPrompt }],
     apiKey,
-    temperature: 0.3
+    temperature: 0.25
   });
 
   if (result.ok && result.data) {
     return {
       ok: true,
-      reply: result.data.reply || 'تم استلام رسالتك وتحديث الفهم بنجاح.',
+      reply: result.data.reply || 'تم استلام رسالتك وتنفيذ اللازم بنجاح.',
       companySummaryUpdate:
         typeof result.data.companySummaryUpdate === 'string' && result.data.companySummaryUpdate.trim()
           ? result.data.companySummaryUpdate.trim()
           : null,
       rulesUpdates: Array.isArray(result.data.rulesUpdates) ? result.data.rulesUpdates : [],
+      whatsappActions: Array.isArray(result.data.whatsappActions) ? result.data.whatsappActions : [],
       engine: result.model
     };
   }
@@ -337,9 +385,10 @@ ${alertsSummary}
     reply:
       result.reason === 'no-key'
         ? 'لم يتم ضبط مفتاح Gemini API بعد. أضف المفتاح في الإعدادات لأتمكن من محادثتك وحفظ قواعدك.'
-        : 'تعذر الاتصال بـ Gemini حالياً (تأكد من صحة المفتاح أو رصيد الاستخدام ثم أعد المحاولة).',
+        : 'تعذر الاتصال بـ Gemini حالياً بسبب ضغط مؤقت على الخادم، يرجى إعادة المحاولة بعد ثوانٍ.',
     companySummaryUpdate: null,
     rulesUpdates: [],
+    whatsappActions: [],
     engine: result.reason || 'error'
   };
 }

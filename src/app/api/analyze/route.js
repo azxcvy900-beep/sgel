@@ -169,6 +169,7 @@ export async function POST(request) {
           role: 'assistant',
           type: 'alert',
           severity: analysis.observationSeverity || 'warning',
+          chatJid: resolvedJid,
           title: analysis.alertTitle || `تنبيه تلقائي (${analysis.branchName || chatName || 'قروب'})`,
           text: analysis.observationMessage,
           branchName: analysis.branchName || chatName || '',

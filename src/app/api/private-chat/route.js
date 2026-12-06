@@ -5,8 +5,12 @@ import {
   getRulesContextFromFirebase,
   saveRulesContextToFirebase,
   getRecentVehicleRecordsFromFirebase,
+  getRecentOrdersFromFirebase,
+  getRecentAlertsFromFirebase,
+  getRecentMessagesFromFirebase,
   getRecentPrivateChatFromFirebase,
-  pushPrivateChatMessageToFirebase
+  pushPrivateChatMessageToFirebase,
+  patchFirebaseNode
 } from '../../../lib/firebaseServer';
 
 export const dynamic = 'force-dynamic';
@@ -24,11 +28,15 @@ export async function POST(request) {
     const cfg = readAppConfig();
     const apiKey = clientApiKey || cfg.geminiApiKey || '';
 
-    const [rulesContext, vehicleHistory, chatHistory] = await Promise.all([
-      getRulesContextFromFirebase(),
-      getRecentVehicleRecordsFromFirebase(25),
-      getRecentPrivateChatFromFirebase(20)
-    ]);
+    const [rulesContext, vehicleHistory, recentOrders, recentAlerts, recentMessages, chatHistory] =
+      await Promise.all([
+        getRulesContextFromFirebase(),
+        getRecentVehicleRecordsFromFirebase(20),
+        getRecentOrdersFromFirebase(15),
+        getRecentAlertsFromFirebase(15),
+        getRecentMessagesFromFirebase(15),
+        getRecentPrivateChatFromFirebase(20)
+      ]);
 
     const userMsgId = `pchat_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
     const userRecord = {
@@ -40,13 +48,13 @@ export async function POST(request) {
     };
     await pushPrivateChatMessageToFirebase(userRecord);
 
-    const recentAlerts = chatHistory.filter((m) => m.type === 'alert').slice(-10);
-
     const aiRes = await chatWithGeminiMonitor({
       userMessage: message,
       rulesContext,
       vehicleHistory,
+      recentOrders,
       recentAlerts,
+      recentMessages,
       chatHistory,
       apiKey
     });
@@ -110,11 +118,55 @@ export async function POST(request) {
       });
     }
 
+    // Execute any requested WhatsApp replies via active Baileys manager
+    let finalReplyText = aiRes.reply;
+    if (Array.isArray(aiRes.whatsappActions) && aiRes.whatsappActions.length > 0) {
+      const manager = globalThis.__waManager;
+      for (const act of aiRes.whatsappActions) {
+        const jid = String(act.chatJid || '').trim();
+        const text = String(act.text || '').trim();
+        const targetLabel = act.recipientName || jid;
+        if (!jid || !text) continue;
+
+        if (manager && manager.status === 'connected' && typeof manager.sendMessage === 'function') {
+          try {
+            await manager.sendMessage(jid, text);
+            appliedChanges.push(`إرسال واتساب إلى ${targetLabel}: "${text}"`);
+
+            // Mark matching open alerts & orders as replied/resolved
+            for (const o of recentOrders) {
+              if (o.chatJid === jid && !o.replied) {
+                await patchFirebaseNode(`orders/${o.id}`, {
+                  replied: true,
+                  status: 'قيد المتابعة',
+                  sentReply: text,
+                  repliedAt: Date.now()
+                });
+              }
+            }
+            for (const a of recentAlerts) {
+              if (a.chatJid === jid && !a.resolved) {
+                await patchFirebaseNode(`alerts/${a.id}`, {
+                  resolved: true,
+                  sentReply: text,
+                  repliedAt: Date.now()
+                });
+              }
+            }
+          } catch (sendErr) {
+            finalReplyText += `\n\n⚠️ تعذر إرسال الرسالة إلى ${targetLabel}: ${sendErr.message}`;
+          }
+        } else {
+          finalReplyText += `\n\n⚠️ النص المقترح للإرسال إلى ${targetLabel}: "${text}" — لكن خادم الربط المحلي غير متصل هنا، أرسلها من تبويب «التنبيهات» على http://localhost:3000.`;
+        }
+      }
+    }
+
     const assistantRecord = {
       id: `pchat_${Date.now() + 1}_${Math.random().toString(36).slice(2, 5)}`,
       role: 'assistant',
       type: appliedChanges.length > 0 ? 'rule_update' : 'chat',
-      text: aiRes.reply,
+      text: finalReplyText,
       appliedChanges,
       engine: aiRes.engine,
       createdAt: Date.now() + 1
