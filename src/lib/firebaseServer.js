@@ -55,3 +55,16 @@ export async function saveBranchesToFirebase(branches) {
     return false;
   }
 }
+
+export async function getBranchesFromFirebase() {
+  try {
+    const res = await fetch(`${RTDB_BASE}/branches.json`, { cache: 'no-store' });
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data) && data.length > 0) return data;
+    }
+  } catch (err) {
+    console.warn('Firebase branches fetch error:', err.message);
+  }
+  return null;
+}

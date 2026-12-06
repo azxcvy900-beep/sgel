@@ -476,7 +476,7 @@ export default function WhatsAppMonitorDashboard() {
             <button
               onClick={() => setActiveTab('setup')}
               className={`px-3 py-1.5 rounded-full text-xs font-bold border flex items-center gap-1.5 transition ${
-                waState.status === 'connected'
+                waState.cloudApiConfigured || waState.status === 'connected'
                   ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
                   : waState.status === 'qr' || waState.status === 'connecting'
                   ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
@@ -485,14 +485,16 @@ export default function WhatsAppMonitorDashboard() {
             >
               <span
                 className={`w-2 h-2 rounded-full ${
-                  waState.status === 'connected'
+                  waState.cloudApiConfigured || waState.status === 'connected'
                     ? 'bg-emerald-400 animate-pulse'
                     : waState.status === 'qr' || waState.status === 'connecting'
                     ? 'bg-amber-400 animate-pulse'
                     : 'bg-rose-400'
                 }`}
               />
-              {waState.status === 'connected'
+              {waState.cloudApiConfigured
+                ? '☁️ Meta Cloud API متصل (24/7)'
+                : waState.status === 'connected'
                 ? `متصل: +${waState.phoneInfo?.number || ''}`
                 : waState.status === 'qr'
                 ? 'امسح رمز QR'
@@ -630,7 +632,7 @@ export default function WhatsAppMonitorDashboard() {
         </section>
 
         {/* WARNING BANNER IF WHATSAPP NOT CONNECTED */}
-        {waState.status !== 'connected' && activeTab !== 'setup' && (
+        {!waState.cloudApiConfigured && waState.status !== 'connected' && activeTab !== 'setup' && (
           <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <QrCode className="w-6 h-6 text-amber-400 shrink-0" />
@@ -722,7 +724,7 @@ export default function WhatsAppMonitorDashboard() {
                       <div className="flex justify-end gap-2">
                         <button
                           onClick={() => handleSendWhatsAppReply(alert.id, alert.chatJid || alert.phone, alert.suggestedReply, 'alert')}
-                          disabled={sendingId === alert.id || waState.status !== 'connected'}
+                          disabled={sendingId === alert.id || (!waState.cloudApiConfigured && waState.status !== 'connected')}
                           className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5"
                         >
                           <Send className="w-3.5 h-3.5" />
@@ -901,7 +903,7 @@ export default function WhatsAppMonitorDashboard() {
                         </span>
                         <button
                           onClick={() => handleSendWhatsAppReply(ord.id, ord.chatJid || ord.phone, ord.suggestedReply, 'order')}
-                          disabled={sendingId === ord.id || waState.status !== 'connected'}
+                          disabled={sendingId === ord.id || (!waState.cloudApiConfigured && waState.status !== 'connected')}
                           className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1"
                         >
                           <Send className="w-3.5 h-3.5" />
@@ -999,27 +1001,73 @@ export default function WhatsAppMonitorDashboard() {
         {/* TAB 4: WHATSAPP QR SETUP, GEMINI KEY & SIMULATOR */}
         {activeTab === 'setup' && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            {/* WHATSAPP QR LINKING CARD */}
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-base font-extrabold flex items-center gap-2">
-                  <QrCode className="w-5 h-5 text-emerald-400" />
-                  <span>ربط حساب واتساب عبر الويب (QR)</span>
-                </h2>
-                <button
-                  onClick={pollWhatsAppStatus}
-                  className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300"
-                  title="تحديث الحالة"
-                >
-                  <RefreshCw className="w-4 h-4" />
-                </button>
+            {/* WHATSAPP CONNECTION CARDS */}
+            <div className="space-y-5">
+              {/* META CLOUD API (24/7 ON VERCEL) */}
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                    <span>☁️ الربط السحابي الرسمي (Meta Cloud API — 24/7)</span>
+                  </h2>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                      waState.cloudApiConfigured
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                        : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                    }`}
+                  >
+                    {waState.cloudApiConfigured ? 'مفعل ويعمل 24/7' : 'بانتظار مفاتيح Meta في Vercel'}
+                  </span>
+                </div>
+
+                <p className="text-xs text-slate-400">
+                  يعمل مباشرة على استضافة Vercel طوال اليوم بدون تشغيل جهازك. في لوحة مطوري Meta ضع القيم التالية داخل قسم <strong>WhatsApp &gt; Configuration</strong>:
+                </p>
+
+                <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2 text-xs" dir="ltr">
+                  <div>
+                    <span className="text-slate-400 block mb-0.5">Callback URL (Webhook):</span>
+                    <code className="text-emerald-300 break-all select-all">
+                      https://sgel-delta.vercel.app/api/whatsapp/webhook
+                    </code>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block mb-0.5">Verify Token:</span>
+                    <code className="text-sky-300 select-all">
+                      {waState.verifyToken || 'sgel_wa_verify_2026'}
+                    </code>
+                  </div>
+                </div>
+
+                <div className="text-[11px] text-slate-400 space-y-1">
+                  <p>وفي <strong>Vercel &gt; Settings &gt; Environment Variables</strong> أضف المتغيرات:</p>
+                  <p dir="ltr" className="text-slate-300 font-mono">
+                    WHATSAPP_ACCESS_TOKEN • WHATSAPP_PHONE_NUMBER_ID • WHATSAPP_VERIFY_TOKEN
+                  </p>
+                </div>
               </div>
 
-              {!waState.serverReady && (
-                <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-200">
-                  تنبيه: لكي يعمل ربط واتساب المباشر (QR)، يجب تشغيل البرنامج محلياً عبر <code className="px-1 bg-slate-950 rounded">npm run dev</code> أو ملف <code className="px-1 bg-slate-950 rounded">تشغيل_البرنامج.bat</code>.
+              {/* LOCAL QR LINKING CARD */}
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-extrabold flex items-center gap-2">
+                    <QrCode className="w-5 h-5 text-emerald-400" />
+                    <span>الربط المحلي عبر الويب (QR)</span>
+                  </h2>
+                  <button
+                    onClick={pollWhatsAppStatus}
+                    className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300"
+                    title="تحديث الحالة"
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                  </button>
                 </div>
-              )}
+
+                {!waState.serverReady && (
+                  <div className="p-3 rounded-xl bg-slate-800/70 border border-slate-700 text-xs text-slate-300">
+                    ملاحظة: ربط QR الشخصي يعمل عند التشغيل المحلي على جهازك (<code className="px-1 bg-slate-950 rounded">تشغيل_البرنامج.bat</code>)، أما على Vercel فيعمل الربط عبر <strong>Meta Cloud API</strong> بالأعلى.
+                  </div>
+                )}
 
               {waState.status === 'connected' ? (
                 <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-5 text-center space-y-3">
@@ -1082,6 +1130,7 @@ export default function WhatsAppMonitorDashboard() {
                     </p>
                   ))
                 )}
+              </div>
               </div>
             </div>
 
