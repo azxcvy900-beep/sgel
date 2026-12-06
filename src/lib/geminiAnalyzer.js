@@ -154,6 +154,10 @@ ${rulesBlock}
    - سجل السيارات السابق (هل العداد الحالي أقل من السابق؟ هل نفس القطعة تغيرت قبل أيام قليلة؟ هل اللوحة أو الشركة متضاربة؟ هل توجد صورة ناقصة أو غير واضحة؟ هل هناك أي شيء غريب أو مريب في النص أو الصور؟).
 3. حدد الشركة/الفرع/القروب المعني: اعتمد اسم القروب (${chatName || 'غير محدد'}) أو الشركة الظاهرة في الاستمارة/النص، وطابقه مع قائمة الفروع إن ناسبت: ${JSON.stringify(branchList)}.
 4. إذا لاحظت أي خطأ، نقص صورة، قراءة شاذة، تناقض، أو شيء غريب يستحق تنبيه صاحب العمل في "الدردشة الخاصة"، فعّل \`hasObservationOrAnomaly: true\` واكتب رسالة تنبيه واضحة ومباشرة له بصيغة المساعد الشخصي (\`observationMessage\`).
+5. **الرد التلقائي على المرسل في واتساب (\`shouldAutoReplyOnWhatsApp\`):**
+   - افحص قواعد صاحب العمل الفعّالة في الأعلى بدقة:
+   - إذا كانت قواعده تقضي بإرسال تنبيه/رد تلقائي للمرسل عند وجود نقص في الصور الثلاث (الاستمارة، العداد الكلي، القطعة) أو عدم وضوح رقم اللوحة أو مخالفة عداد الرحلات (Trip) بدلاً من الكلي، فاجعل \`shouldAutoReplyOnWhatsApp: true\` **فقط عندما يوجد هذا النقص أو عدم الوضوح**، واكتب في \`suggestedReply\` رسالة مهذبة ومختصرة ومباشرة للمرسل تطلب منه استكمال الناقص أو توضيحه (مثال: "يرجى إرفاق صورة الاستمارة الواضحة لإكمال توثيق السيارة لوحة ...").
+   - أما إذا كانت المعاملة مكتملة ولا يوجد نقص (أو إذا منعت القواعد الرد التلقائي)، فاجعل \`shouldAutoReplyOnWhatsApp: false\` حتى لا يُرسل أي رد للمرسل.
 
 أرجع JSON فقط بهذا الشكل الدقيق بدون أي نص إضافي:
 {
@@ -175,6 +179,7 @@ ${rulesBlock}
   "hasObservationOrAnomaly": true أو false,
   "observationSeverity": "critical" | "warning" | "info",
   "observationMessage": "رسالة موجهة لصاحب العمل في الدردشة الخاصة تشرح الملاحظة أو الخطأ أو الشيء الغريب بوضوح، أو فارغ إذا كل شيء سليم 100%",
+  "shouldAutoReplyOnWhatsApp": true أو false,
   "needsAlert": true أو false,
   "alertTitle": "عنوان قصير للتنبيه أو فارغ",
   "alertReason": "سبب التنبيه باختصار",
@@ -227,6 +232,7 @@ ${recentVehiclesBlock}
       observationMessage:
         (p.observationMessage || '').trim() ||
         (missingItems.length > 0 ? `نقص في المرفقات: ${missingItems.join('، ')}` : p.alertReason || ''),
+      shouldAutoReplyOnWhatsApp: Boolean(p.shouldAutoReplyOnWhatsApp),
       needsAlert: hasObservation,
       alertTitle: p.alertTitle || (p.plateNumber ? `متابعة سيارة ${p.plateNumber}` : `متابعة ${chatName || senderName}`),
       alertReason: p.alertReason || p.observationMessage || '',
@@ -438,6 +444,7 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
     observationMessage: hasObservation
       ? `ملاحظة مبدئية في ${matchedBranch} (${senderName}): ${missingItems.join('، ') || 'تحتاج مراجعة'}`
       : '',
+    shouldAutoReplyOnWhatsApp: false,
     needsAlert: hasObservation,
     alertTitle: hasObservation ? `ملاحظة من ${chatName || senderName}` : '',
     alertReason: missingItems.join('، ') || 'تحتاج مراجعة',

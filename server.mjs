@@ -328,6 +328,24 @@ function createWhatsAppManager() {
                       });
                     }
 
+                    let autoRepliedOnWhatsApp = false;
+                    let autoReplySentText = '';
+                    if (
+                      analysis.shouldAutoReplyOnWhatsApp &&
+                      analysis.suggestedReply &&
+                      this.sock &&
+                      this.status === 'connected'
+                    ) {
+                      try {
+                        await this.sendMessage(batch.chatJid, analysis.suggestedReply);
+                        autoRepliedOnWhatsApp = true;
+                        autoReplySentText = analysis.suggestedReply;
+                        this.addLog(`تم تنبيه المرسل تلقائياً على واتساب (${batch.chatName})`);
+                      } catch (autoErr) {
+                        this.addLog(`تعذر إرسال التنبيه التلقائي على واتساب: ${autoErr.message}`);
+                      }
+                    }
+
                     if (analysis.isOrder) {
                       const orderObj = {
                         id: `ord_${now}_${Math.random().toString(36).slice(2, 5)}`,
@@ -341,7 +359,8 @@ function createWhatsAppManager() {
                         urgency: analysis.urgency || 'متوسط',
                         status: analysis.hasObservationOrAnomaly ? 'يحتاج تدخل' : 'جديد',
                         suggestedReply: analysis.suggestedReply || '',
-                        replied: false,
+                        replied: autoRepliedOnWhatsApp,
+                        sentReply: autoReplySentText,
                         createdAt: now
                       };
                       await pushOrderToFirebase(orderObj);
@@ -359,6 +378,7 @@ function createWhatsAppManager() {
                         branchName: analysis.branchName || batch.chatName || 'غير محدد',
                         urgency: analysis.urgency || 'متوسط',
                         suggestedReply: analysis.suggestedReply || '',
+                        sentReply: autoReplySentText,
                         resolved: false,
                         createdAt: now
                       });
@@ -383,6 +403,8 @@ function createWhatsAppManager() {
                       odometerKm: analysis.odometerKm ?? null,
                       missingItems: analysis.missingItems || [],
                       suggestedReply: analysis.suggestedReply || '',
+                      autoRepliedOnWhatsApp,
+                      autoReplySentText,
                       resolved: false,
                       createdAt: now
                     });

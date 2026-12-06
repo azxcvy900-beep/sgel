@@ -1025,6 +1025,12 @@ export default function WhatsAppMonitorDashboard() {
                               </div>
                             )}
 
+                            {m.autoRepliedOnWhatsApp && (
+                              <div className="bg-emerald-500/15 border border-emerald-500/40 rounded-xl px-3 py-2 text-xs text-emerald-200">
+                                ✅ <strong>تم إرسال تنبيه تلقائي على واتساب للمرسل:</strong> {m.autoReplySentText || m.suggestedReply}
+                              </div>
+                            )}
+
                             <div className="flex flex-wrap items-center gap-2 pt-1">
                               <button
                                 type="button"
