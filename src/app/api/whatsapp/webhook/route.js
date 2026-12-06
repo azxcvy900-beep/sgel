@@ -50,10 +50,10 @@ export async function POST(request) {
         const messages = Array.isArray(value.messages) ? value.messages : [];
 
         for (const msg of messages) {
-          const phone = msg.from || '';
+          const phone = msg.from || msg.from_user_id || '';
           if (!phone) continue;
 
-          const contact = contacts.find((c) => c.wa_id === phone);
+          const contact = contacts.find((c) => c.wa_id === phone || c.user_id === phone);
           const senderName = contact?.profile?.name || phone;
 
           let text = '';
