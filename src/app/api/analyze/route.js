@@ -148,25 +148,41 @@ export async function POST(request) {
       }
 
       if (analysis.isOrder) {
-        savedOrder = {
-          id: `ord_${now}_${Math.random().toString(36).slice(2, 5)}`,
-          messageId: msgId,
-          chatJid: resolvedJid,
-          customerName: chatName ? `${chatName} (${senderName})` : senderName,
-          phone,
-          plateNumber: analysis.plateNumber || '',
-          vinNumber: analysis.vinNumber || '',
-          carModel: analysis.carModel || '',
-          itemsSummary: analysis.itemsSummary || cleanText || 'معاملة صيانة سيارة',
-          rawMessage: cleanText,
-          branchName: analysis.branchName || chatName || 'غير محدد',
-          urgency: analysis.urgency || 'متوسط',
-          status: analysis.hasObservationOrAnomaly ? 'يحتاج تدخل' : 'جديد',
-          suggestedReply: analysis.suggestedReply || '',
-          replied: false,
-          createdAt: now
-        };
-        await pushOrderToFirebase(savedOrder);
+        const ordersToSave =
+          Array.isArray(analysis.extractedOrders) && analysis.extractedOrders.length > 0
+            ? analysis.extractedOrders
+            : [
+                {
+                  plateNumber: analysis.plateNumber || '',
+                  vinNumber: analysis.vinNumber || '',
+                  carModel: analysis.carModel || '',
+                  itemsSummary: analysis.itemsSummary || cleanText || 'معاملة صيانة سيارة'
+                }
+              ];
+
+        for (let oi = 0; oi < ordersToSave.length; oi++) {
+          const eo = ordersToSave[oi];
+          const ordItem = {
+            id: `ord_${now + oi}_${Math.random().toString(36).slice(2, 5)}`,
+            messageId: msgId,
+            chatJid: resolvedJid,
+            customerName: chatName ? `${chatName} (${senderName})` : senderName,
+            phone,
+            plateNumber: eo.plateNumber || '',
+            vinNumber: eo.vinNumber || '',
+            carModel: eo.carModel || '',
+            itemsSummary: eo.itemsSummary || cleanText || 'معاملة صيانة سيارة',
+            rawMessage: cleanText,
+            branchName: analysis.branchName || chatName || 'غير محدد',
+            urgency: analysis.urgency || 'متوسط',
+            status: analysis.hasObservationOrAnomaly ? 'يحتاج تدخل' : 'جديد',
+            suggestedReply: analysis.suggestedReply || '',
+            replied: false,
+            createdAt: now + oi
+          };
+          await pushOrderToFirebase(ordItem);
+          if (oi === 0) savedOrder = ordItem;
+        }
       }
 
       if (analysis.needsAlert) {

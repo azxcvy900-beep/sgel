@@ -161,9 +161,11 @@ ${rulesBlock}
    - سجل السيارات السابق (هل العداد الحالي أقل من السابق؟ هل نفس القطعة تغيرت قبل أيام قليلة؟ هل اللوحة أو الشركة متضاربة؟ هل توجد صورة ناقصة أو غير واضحة؟ هل هناك أي شيء غريب أو مريب في النص أو الصور؟).
 3. حدد الشركة/الفرع/القروب المعني: اعتمد اسم القروب (${chatName || 'غير محدد'}) أو الشركة الظاهرة في الاستمارة/النص، وطابقه مع قائمة الفروع إن ناسبت: ${JSON.stringify(branchList)}.
 4. إذا لاحظت أي خطأ، نقص صورة، قراءة شاذة، تناقض، أو شيء غريب يستحق تنبيه صاحب العمل في "الدردشة الخاصة"، فعّل \`hasObservationOrAnomaly: true\` واكتب رسالة تنبيه واضحة ومباشرة له بصيغة المساعد الشخصي (\`observationMessage\`).
-5. **تمييز طلبات الصيانة (رقم الهيكل VIN + اللوحة + المتطلبات) مقابل الاستفسار عن وجود طلب:**
-   - إذا كانت الرسالة عبارة عن **طلب تعميد/صيانة جديد** يحتوي نصاً على (رقم هيكل/شاصي VIN + رقم لوحة + متطلبات الصيانة المطلوبة): استخرج \`plateNumber\` و\`vinNumber\` و\`itemsSummary\` بدقة، واجعل \`isOrder: true\` و\`isOrderLookup: false\` و\`shouldAutoReplyOnWhatsApp: false\` (ليُحفظ الطلب في قاعدة البيانات للبحث خلال شهر إلى شهرين دون إرسال رد مزعج للمرسل).
-   - إذا كانت الرسالة **سؤالاً أو استفساراً عن وجود طلب للمركبة** (مثل: "هل لهذه المركبة طلب؟" أو "هل له طلب؟" مع صورة لوحة/استمارة أو رقم هيكل): اجعل \`isOrderLookup: true\`.
+5. **تمييز طلبات الصيانة (ايميلات/رسائل متعددة أو مفردة تحتوي رقم الهيكل VIN + اللوحة + المتطلبات) مقابل الاستفسار عن وجود طلب:**
+   - إذا كانت الرسالة عبارة عن **طلب تعميد/صيانة جديد** (سواء طلب لمركبة واحدة أو رسالة إيميل مجمعة تحتوي على عدة طلبات لعدة مركبات، مثل 5 أو 10 مركبات مع أرقام هيكل VIN + لوحات + متطلبات):
+     - استخرج \`isOrder: true\` و\`isOrderLookup: false\` و\`shouldAutoReplyOnWhatsApp: false\`.
+     - واستخرج **كل مركبة** في مصفوفة \`extractedOrders\` (لكل مركبة: \`plateNumber\`، \`vinNumber\`، \`carModel\`، \`itemsSummary\`).
+   - إذا كانت الرسالة **سؤالاً أو استفساراً عن وجود طلب للمركبة** (مثل: "هل لهذه المركبة طلب؟" أو "هل له طلب؟" أو إرسال صورة لوحة/استمارة أو رقم لوحة بدون نص صيانة مكتمل): اجعل \`isOrderLookup: true\`.
 6. **الرد التلقائي على المرسل أو المنشن في واتساب (\`shouldAutoReplyOnWhatsApp\` و \`mentionPhones\`):**
    - افحص قواعد صاحب العمل الفعّالة في الأعلى بدقة:
    - **أولاً (الاستفسار عن طلب سيارة ومنشن المسؤول):** إذا كانت الرسالة استفساراً عن وجود طلب سيارة (\`isOrderLookup: true\`) وكانت القواعد تحدد مسؤولاً للمنشن (مثل \`0539893200\`)، فاجعل \`shouldAutoReplyOnWhatsApp: true\` وضع رقم المسؤول في \`mentionPhones: ["0539893200"]\` واكتب في \`suggestedReply\` منشن المسؤول بصيغة \`@966539893200\` مع السؤال (مثال: \`@966539893200 هل له طلب؟ (اللوحة: ...)\`).
@@ -181,6 +183,14 @@ ${rulesBlock}
   "plateNumber": "رقم اللوحة المستخرج (تُكتب الأحرف عربية والأرقام إنجليزية إن نصت القواعد)، أو فارغ",
   "vinNumber": "رقم الهيكل / الشاصي (VIN) إن وجد في النص أو صورة الاستمارة بدون مسافات، أو فارغ",
   "carModel": "نوع وموديل السيارة أو فارغ",
+  "extractedOrders": [
+    {
+      "plateNumber": "رقم اللوحة بالعربية وأرقام إنجليزية",
+      "vinNumber": "رقم الهيكل",
+      "carModel": "نوع السيارة",
+      "itemsSummary": "متطلبات الطلب لهذه المركبة"
+    }
+  ],
   "odometerKm": رقم صحيح للعداد أو null إذا لم يُقرأ,
   "partsChanged": ["قطعة 1", "قطعة 2"],
   "photosDetected": {
@@ -228,16 +238,28 @@ ${recentVehiclesBlock}
         ? Number(p.odometerKm.replace(/,/g, ''))
         : null;
 
+    const extractedOrders = Array.isArray(p.extractedOrders)
+      ? p.extractedOrders
+          .filter((eo) => eo && (eo.plateNumber || eo.vinNumber || eo.itemsSummary))
+          .map((eo) => ({
+            plateNumber: String(eo.plateNumber || '').trim(),
+            vinNumber: String(eo.vinNumber || '').trim().toUpperCase(),
+            carModel: String(eo.carModel || '').trim(),
+            itemsSummary: String(eo.itemsSummary || '').trim()
+          }))
+      : [];
+
     return {
       isVehicleMaintenance: Boolean(p.isVehicleMaintenance || p.plateNumber || p.vinNumber || imageParts.length > 0),
-      isOrder: Boolean(p.isOrder || p.isVehicleMaintenance),
+      isOrder: Boolean(p.isOrder || p.isVehicleMaintenance || extractedOrders.length > 0),
       isOrderLookup: Boolean(p.isOrderLookup),
       intent: p.intent || (imageParts.length > 0 ? 'صيانة سيارة' : 'استفسار'),
       urgency: p.urgency || (p.observationSeverity === 'critical' ? 'عاجل' : 'متوسط'),
       branchName: p.branchName || chatName || 'غير محدد',
-      plateNumber: (p.plateNumber || '').trim(),
-      vinNumber: (p.vinNumber || '').trim().toUpperCase(),
-      carModel: (p.carModel || '').trim(),
+      plateNumber: (p.plateNumber || extractedOrders[0]?.plateNumber || '').trim(),
+      vinNumber: (p.vinNumber || extractedOrders[0]?.vinNumber || '').trim().toUpperCase(),
+      carModel: (p.carModel || extractedOrders[0]?.carModel || '').trim(),
+      extractedOrders,
       odometerKm: odometerNum,
       partsChanged: Array.isArray(p.partsChanged) ? p.partsChanged.filter(Boolean) : [],
       photosDetected,
@@ -496,14 +518,15 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
 
   const isMaintenance = imageCount > 0 || maintenanceKeywords.some((k) => norm.includes(normalizeArabic(k)));
   const isUrgent = urgentKeywords.some((k) => norm.includes(normalizeArabic(k)));
-  const isOrderLookup =
-    /(هل\s+(في|يوجد|له|لها|لهذه|للمركبه|للسياره|عندكم|عليه)|استفسار\s+عن).*(طلب|تعميد)/i.test(norm) ||
-    /هل\s+له\s+طلب/.test(norm);
-
   const vinMatch = String(messageText || '').toUpperCase().match(/[A-HJ-NPR-Z0-9]{10,17}/);
   const vinNumber = vinMatch ? vinMatch[0] : '';
   const plateMatch = String(messageText || '').match(/([أ-يA-Za-z]\s*[أ-يA-Za-z]\s*[أ-يA-Za-z]\s*\d{1,4}|\d{1,4}\s*[أ-يA-Za-z]\s*[أ-يA-Za-z]\s*[أ-يA-Za-z]|[A-Za-z]{2,3}\s*\d{2,4})/);
   const plateNumber = plateMatch ? plateMatch[0].trim() : '';
+
+  const isOrderLookup =
+    /(هل\s+(في|يوجد|له|لها|لهذه|للمركبه|للسياره|عندكم|عليه)|استفسار\s+عن).*(طلب|تعميد)/i.test(norm) ||
+    /هل\s+له\s+طلب/.test(norm) ||
+    (!isMaintenance && Boolean(plateNumber) && messageText.trim().length <= 35);
 
   const missingItems = [];
   if (imageCount > 0 && imageCount < 3) {
@@ -518,6 +541,7 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
     isVehicleMaintenance: isMaintenance,
     isOrder: isMaintenance && !isOrderLookup,
     isOrderLookup,
+    extractedOrders: [],
     intent: isOrderLookup ? 'استفسار عن طلب' : isMaintenance ? 'صيانة سيارة' : 'محادثة عادية',
     urgency: isUrgent ? 'عاجل' : hasObservation ? 'متوسط' : 'عادي',
     branchName: matchedBranch,

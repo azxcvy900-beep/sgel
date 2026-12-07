@@ -358,6 +358,9 @@ export async function lookupPriorVehicleRequestSummary({
     candidates.push({
       ts: o.createdAt || 0,
       source: 'طلب مسجل',
+      chatJid: o.chatJid || '',
+      messageId: o.messageId || '',
+      quotedStub: o.quotedStub || null,
       branchName: o.branchName || '',
       plateNumber: o.plateNumber || '',
       vinNumber: o.vinNumber || '',
@@ -372,6 +375,9 @@ export async function lookupPriorVehicleRequestSummary({
     candidates.push({
       ts: m.timestamp || 0,
       source: `رسالة (${m.chatName || m.senderName || 'واتساب'})`,
+      chatJid: m.chatJid || '',
+      messageId: m.id || '',
+      quotedStub: m.quotedStub || null,
       branchName: m.chatName || '',
       plateNumber: m.analysis?.plateNumber || '',
       vinNumber: m.analysis?.vinNumber || '',

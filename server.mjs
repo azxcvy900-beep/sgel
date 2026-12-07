@@ -146,6 +146,7 @@ function createWhatsAppManager() {
     pendingBatches: new Map(),
     incompleteCases: new Map(),
     botSentIds: new Set(),
+    analysisQueue: Promise.resolve(),
 
     addLog(text) {
       const entry = { time: new Date().toLocaleTimeString('ar-SA'), text };
@@ -380,6 +381,18 @@ function createWhatsAppManager() {
               }
             }
 
+            const quotedStub = msg?.key?.id
+              ? {
+                  key: {
+                    remoteJid: msg.key.remoteJid,
+                    fromMe: Boolean(msg.key.fromMe),
+                    id: msg.key.id,
+                    ...(msg.key.participant ? { participant: msg.key.participant } : {})
+                  },
+                  text: text.slice(0, 140)
+                }
+              : null;
+
             const record = {
               id: msgId,
               chatJid,
@@ -388,6 +401,7 @@ function createWhatsAppManager() {
               phone,
               text: text || (hasImage ? '[صورة مرفقة]' : ''),
               photoCount: imageData ? 1 : 0,
+              quotedStub,
               timestamp: ts,
               fromMe,
               isGroup,
@@ -410,8 +424,25 @@ function createWhatsAppManager() {
                   sock.presenceSubscribe(chatJid).catch(() => {});
                 }
                 const batchKey = `${chatJid}::${phone}`;
-                const existingBatch = this.pendingBatches.get(batchKey);
-                if (existingBatch?.timer) {
+                let existingBatch = this.pendingBatches.get(batchKey);
+                // Do not merge multiple separate full text orders (e.g. 10 vehicle emails) from the same sender into 1 batch
+                if (
+                  existingBatch &&
+                  !hasImage &&
+                  existingBatch.images.length === 0 &&
+                  text.length > 25 &&
+                  existingBatch.texts.join(' ').length > 25
+                ) {
+                  if (existingBatch.timer) clearTimeout(existingBatch.timer);
+                  const detachedKey = `${batchKey}::detached_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+                  existingBatch.activeKey = detachedKey;
+                  this.pendingBatches.delete(batchKey);
+                  this.pendingBatches.set(detachedKey, existingBatch);
+                  if (typeof existingBatch.flushFn === 'function') {
+                    existingBatch.flushFn(150);
+                  }
+                  existingBatch = null;
+                } else if (existingBatch?.timer) {
                   clearTimeout(existingBatch.timer);
                 }
 
@@ -437,6 +468,7 @@ function createWhatsAppManager() {
                 }
 
                 const batch = existingBatch || {
+                  activeKey: batchKey,
                   chatJid,
                   chatName,
                   isGroup,
@@ -450,6 +482,7 @@ function createWhatsAppManager() {
                   resumeVehicleId: seedIncomplete?.vehicleId || null,
                   wasResumed: Boolean(seedIncomplete),
                   typingExtensions: 0,
+                  flushFn: null,
                   timer: null
                 };
 
@@ -481,8 +514,10 @@ function createWhatsAppManager() {
                       scheduleFlush(8000);
                       return;
                     }
-                    this.pendingBatches.delete(batchKey);
-                    try {
+                    this.pendingBatches.delete(batch.activeKey || batchKey);
+                    this.analysisQueue = this.analysisQueue
+                      .then(async () => {
+                        try {
                     const freshCfg = readAppConfig();
                     const [fbBranches, rulesContext, vehicleHistory] = await Promise.all([
                       getBranchesFromFirebase(),
@@ -521,23 +556,33 @@ function createWhatsAppManager() {
                         excludeMsgIds: batch.msgIds,
                         maxAgeDays: 65
                       });
+                      const label = [
+                        analysis.plateNumber ? `اللوحة: ${analysis.plateNumber}` : '',
+                        analysis.vinNumber ? `الهيكل: ${analysis.vinNumber}` : ''
+                      ]
+                        .filter(Boolean)
+                        .join(' | ');
+
                       if (priorLookup.found && priorLookup.bestMatch) {
                         const bm = priorLookup.bestMatch;
                         analysis.matchedPriorRequest = priorLookup.summaryText;
-                        const label = [
-                          analysis.plateNumber ? `اللوحة: ${analysis.plateNumber}` : '',
-                          analysis.vinNumber ? `الهيكل: ${analysis.vinNumber}` : ''
-                        ]
-                          .filter(Boolean)
-                          .join(' | ');
-                        const mentionTag =
-                          analysis.mentionPhones?.length > 0 ? `@${normalizePhoneDigits(analysis.mentionPhones[0])} ` : '';
-                        analysis.suggestedReply = `${mentionTag}✅ يوجد طلب ساري لهذه المركبة (${label || 'مطابقة'}) بتاريخ ${bm.dateStr} (منذ ${bm.daysAgo} يوم):\n${bm.text}`;
+                        analysis.suggestedReply = `نعم ✅ (${label || 'يوجد طلب مسجل'})`;
                         analysis.shouldAutoReplyOnWhatsApp = true;
                         analysis.hasObservationOrAnomaly = true;
                         analysis.observationSeverity = 'info';
                         analysis.alertTitle = `طلب ساري موجود (${analysis.plateNumber || analysis.vinNumber || batch.chatName})`;
                         analysis.observationMessage = `تم العثور على طلب سابق للمركبة في أرشيف آخر 65 يوماً:\n${priorLookup.summaryText}`;
+                      } else {
+                        const mentionPhones =
+                          analysis.mentionPhones?.length > 0 ? analysis.mentionPhones : ['0539893200'];
+                        analysis.mentionPhones = mentionPhones;
+                        const mentionTag = `@${normalizePhoneDigits(mentionPhones[0])} `;
+                        analysis.suggestedReply = `انتظر ⏳ ${mentionTag}هل يوجد طلب لهذه المركبة؟${label ? ` (${label})` : ''}`;
+                        analysis.shouldAutoReplyOnWhatsApp = true;
+                        analysis.hasObservationOrAnomaly = true;
+                        analysis.observationSeverity = 'warning';
+                        analysis.alertTitle = `بانتظار رد المسؤول (${analysis.plateNumber || analysis.vinNumber || batch.chatName})`;
+                        analysis.observationMessage = `لم يُعثر على إيميل/طلب مسجل للمركبة خلال آخر 65 يوماً — تم إبلاغ الفني بالانتظار والإشارة لمدير الصيانة.`;
                       }
                     }
 
@@ -604,39 +649,101 @@ function createWhatsAppManager() {
                       this.status === 'connected'
                     ) {
                       try {
-                        const sentRec = await this.sendMessage(batch.chatJid, analysis.suggestedReply, {
-                          quotedMsg: batch.primaryRawMsg || batch.rawMsgs[batch.rawMsgs.length - 1],
-                          mentionPhones: analysis.mentionPhones || []
-                        });
-                        autoRepliedOnWhatsApp = true;
-                        autoReplySentText = sentRec.text || analysis.suggestedReply;
-                        this.addLog(`تم تنبيه المرسل بالرد المقتبس على واتساب (${batch.chatName})`);
+                        const inquiryRawMsg = batch.primaryRawMsg || batch.rawMsgs[batch.rawMsgs.length - 1];
+                        if (analysis.isOrderLookup && priorLookup.found && priorLookup.bestMatch) {
+                          // Message 1: Quote the technician's car/plate message -> "نعم ✅"
+                          const sent1 = await this.sendMessage(batch.chatJid, 'نعم ✅', {
+                            quotedMsg: inquiryRawMsg
+                          });
+
+                          // Message 2: Quote the original company order/email message -> "هذا هو الطلب 👆"
+                          const bm = priorLookup.bestMatch;
+                          const origQuoted =
+                            this.rawMsgsById.get(bm.messageId) ||
+                            (bm.quotedStub?.key
+                              ? { key: bm.quotedStub.key, message: { conversation: bm.quotedStub.text || bm.text || 'طلب مركبة' } }
+                              : null);
+
+                          await new Promise((r) => setTimeout(r, 700));
+                          let sent2;
+                          if (origQuoted && bm.chatJid === batch.chatJid) {
+                            sent2 = await this.sendMessage(batch.chatJid, 'هذا هو الطلب 👆', {
+                              quotedMsg: origQuoted
+                            });
+                          } else {
+                            sent2 = await this.sendMessage(
+                              batch.chatJid,
+                              `هذا هو الطلب (${bm.dateStr}):\n${bm.text}`,
+                              { quotedMsg: inquiryRawMsg }
+                            );
+                          }
+                          autoRepliedOnWhatsApp = true;
+                          autoReplySentText = `${sent1.text} -> ${sent2.text}`;
+                          this.addLog(`تم الرد على الاستفسار بـ "نعم" ثم الاقتباس على الطلب الأصلي (${batch.chatName})`);
+                        } else {
+                          const sentRec = await this.sendMessage(batch.chatJid, analysis.suggestedReply, {
+                            quotedMsg: inquiryRawMsg,
+                            mentionPhones: analysis.mentionPhones || []
+                          });
+                          autoRepliedOnWhatsApp = true;
+                          autoReplySentText = sentRec.text || analysis.suggestedReply;
+                          this.addLog(`تم تنبيه المرسل بالرد المقتبس على واتساب (${batch.chatName})`);
+                        }
                       } catch (autoErr) {
                         this.addLog(`تعذر إرسال التنبيه التلقائي على واتساب: ${autoErr.message}`);
                       }
                     }
 
                     if (analysis.isOrder) {
-                      const orderObj = {
-                        id: `ord_${now}_${Math.random().toString(36).slice(2, 5)}`,
-                        messageId: primaryId,
-                        chatJid: batch.chatJid,
-                        customerName: batch.isGroup ? `${batch.chatName} (${batch.senderName})` : batch.senderName,
-                        phone: batch.phone,
-                        plateNumber: analysis.plateNumber || '',
-                        vinNumber: analysis.vinNumber || '',
-                        carModel: analysis.carModel || '',
-                        itemsSummary: analysis.itemsSummary || combinedText || `${batch.images.length} صور صيانة`,
-                        rawMessage: combinedText,
-                        branchName: analysis.branchName || batch.chatName || 'غير محدد',
-                        urgency: analysis.urgency || 'متوسط',
-                        status: analysis.hasObservationOrAnomaly ? 'يحتاج تدخل' : 'جديد',
-                        suggestedReply: analysis.suggestedReply || '',
-                        replied: autoRepliedOnWhatsApp,
-                        sentReply: autoReplySentText,
-                        createdAt: now
-                      };
-                      await pushOrderToFirebase(orderObj);
+                      const primaryMsgObj = batch.primaryRawMsg || batch.rawMsgs[batch.rawMsgs.length - 1];
+                      const primaryQuotedStub = primaryMsgObj?.key?.id
+                        ? {
+                            key: {
+                              remoteJid: primaryMsgObj.key.remoteJid,
+                              fromMe: Boolean(primaryMsgObj.key.fromMe),
+                              id: primaryMsgObj.key.id,
+                              ...(primaryMsgObj.key.participant ? { participant: primaryMsgObj.key.participant } : {})
+                            },
+                            text: combinedText.slice(0, 140)
+                          }
+                        : null;
+
+                      const ordersToSave =
+                        Array.isArray(analysis.extractedOrders) && analysis.extractedOrders.length > 0
+                          ? analysis.extractedOrders
+                          : [
+                              {
+                                plateNumber: analysis.plateNumber || '',
+                                vinNumber: analysis.vinNumber || '',
+                                carModel: analysis.carModel || '',
+                                itemsSummary: analysis.itemsSummary || combinedText || `${batch.images.length} صور صيانة`
+                              }
+                            ];
+
+                      for (let oi = 0; oi < ordersToSave.length; oi++) {
+                        const eo = ordersToSave[oi];
+                        const orderObj = {
+                          id: `ord_${now + oi}_${Math.random().toString(36).slice(2, 5)}`,
+                          messageId: primaryId,
+                          quotedStub: primaryQuotedStub,
+                          chatJid: batch.chatJid,
+                          customerName: batch.isGroup ? `${batch.chatName} (${batch.senderName})` : batch.senderName,
+                          phone: batch.phone,
+                          plateNumber: eo.plateNumber || '',
+                          vinNumber: eo.vinNumber || '',
+                          carModel: eo.carModel || '',
+                          itemsSummary: eo.itemsSummary || combinedText || `${batch.images.length} صور صيانة`,
+                          rawMessage: combinedText,
+                          branchName: analysis.branchName || batch.chatName || 'غير محدد',
+                          urgency: analysis.urgency || 'متوسط',
+                          status: analysis.hasObservationOrAnomaly ? 'يحتاج تدخل' : 'جديد',
+                          suggestedReply: analysis.suggestedReply || '',
+                          replied: autoRepliedOnWhatsApp,
+                          sentReply: autoReplySentText,
+                          createdAt: now + oi
+                        };
+                        await pushOrderToFirebase(orderObj);
+                      }
                     }
 
                     if (analysis.needsAlert) {
@@ -686,12 +793,15 @@ function createWhatsAppManager() {
                         ? `ملاحظة في الدردشة الخاصة: ${analysis.alertTitle || batch.chatName}`
                         : `تم إبلاغك في الدردشة الخاصة برسالة من ${batch.chatName}`
                     );
-                    } catch (batchErr) {
-                      this.addLog(`خطأ أثناء تحليل دفعة ${batch.chatName}: ${batchErr.message}`);
-                    }
+                        } catch (batchErr) {
+                          this.addLog(`خطأ أثناء تحليل دفعة ${batch.chatName}: ${batchErr.message}`);
+                        }
+                      })
+                      .catch(() => {});
                   }, delayMs);
                 };
 
+                batch.flushFn = scheduleFlush;
                 scheduleFlush(waitMs);
 
                 this.pendingBatches.set(batchKey, batch);
