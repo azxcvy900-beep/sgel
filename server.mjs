@@ -546,7 +546,7 @@ function createWhatsAppManager() {
 
                     const primaryId = batch.msgIds[batch.msgIds.length - 1];
 
-                    // 2-Step Lookup across last 65 days if technician asked "هل له طلب" or sent plate/VIN lookup
+                    // 2-Step Lookup across last 90 days if technician asked "هل له طلب" or sent plate/VIN lookup
                     let priorLookup = { found: false, summaryText: '', bestMatch: null };
                     if (analysis.isOrderLookup && (analysis.plateNumber || analysis.vinNumber || combinedText)) {
                       priorLookup = await lookupPriorVehicleRequestSummary({
@@ -554,7 +554,7 @@ function createWhatsAppManager() {
                         vinNumber: analysis.vinNumber,
                         queryText: combinedText,
                         excludeMsgIds: batch.msgIds,
-                        maxAgeDays: 65
+                        maxAgeDays: 90
                       });
                       const label = [
                         analysis.plateNumber ? `اللوحة: ${analysis.plateNumber}` : '',
@@ -565,13 +565,25 @@ function createWhatsAppManager() {
 
                       if (priorLookup.found && priorLookup.bestMatch) {
                         const bm = priorLookup.bestMatch;
+                        const isOlderThanMonth = (bm.daysAgo || 0) >= 30;
+                        const mentionPhones =
+                          analysis.mentionPhones?.length > 0 ? analysis.mentionPhones : ['0539893200'];
+                        if (isOlderThanMonth) {
+                          analysis.mentionPhones = mentionPhones;
+                        }
                         analysis.matchedPriorRequest = priorLookup.summaryText;
-                        analysis.suggestedReply = `نعم ✅ (${label || 'يوجد طلب مسجل'})`;
+                        analysis.suggestedReply = isOlderThanMonth
+                          ? `@${normalizePhoneDigits(mentionPhones[0])} هل الطلب ساري؟ (منذ ${bm.daysAgo} يوم)`
+                          : `نعم، هذا هو الطلب 👆`;
                         analysis.shouldAutoReplyOnWhatsApp = true;
                         analysis.hasObservationOrAnomaly = true;
-                        analysis.observationSeverity = 'info';
-                        analysis.alertTitle = `طلب ساري موجود (${analysis.plateNumber || analysis.vinNumber || batch.chatName})`;
-                        analysis.observationMessage = `تم العثور على طلب سابق للمركبة في أرشيف آخر 65 يوماً:\n${priorLookup.summaryText}`;
+                        analysis.observationSeverity = isOlderThanMonth ? 'warning' : 'info';
+                        analysis.alertTitle = isOlderThanMonth
+                          ? `طلب قديم (${bm.daysAgo} يوم) — بانتظار تأكيد السريان`
+                          : `طلب ساري موجود (${analysis.plateNumber || analysis.vinNumber || batch.chatName})`;
+                        analysis.observationMessage = isOlderThanMonth
+                          ? `تم العثور على طلب قديم منذ ${bm.daysAgo} يوماً (أكثر من شهر)، وتمت الإشارة للمسؤول للتأكد هل الطلب ساري:\n${priorLookup.summaryText}`
+                          : `تم العثور على طلب حديث للمركبة (منذ ${bm.daysAgo} يوم — أقل من شهر):\n${priorLookup.summaryText}`;
                       } else {
                         const mentionPhones =
                           analysis.mentionPhones?.length > 0 ? analysis.mentionPhones : ['0539893200'];
@@ -582,7 +594,7 @@ function createWhatsAppManager() {
                         analysis.hasObservationOrAnomaly = true;
                         analysis.observationSeverity = 'warning';
                         analysis.alertTitle = `بانتظار رد المسؤول (${analysis.plateNumber || analysis.vinNumber || batch.chatName})`;
-                        analysis.observationMessage = `لم يُعثر على إيميل/طلب مسجل للمركبة خلال آخر 65 يوماً — تم إبلاغ الفني بالانتظار والإشارة لمدير الصيانة.`;
+                        analysis.observationMessage = `لم يُعثر على إيميل/طلب مسجل للمركبة — تم إبلاغ الفني بالانتظار والإشارة لمدير الصيانة.`;
                       }
                     }
 
@@ -651,35 +663,53 @@ function createWhatsAppManager() {
                       try {
                         const inquiryRawMsg = batch.primaryRawMsg || batch.rawMsgs[batch.rawMsgs.length - 1];
                         if (analysis.isOrderLookup && priorLookup.found && priorLookup.bestMatch) {
-                          // Message 1: Quote the technician's car/plate message -> "نعم ✅"
-                          const sent1 = await this.sendMessage(batch.chatJid, 'نعم ✅', {
-                            quotedMsg: inquiryRawMsg
-                          });
-
-                          // Message 2: Quote the original company order/email message -> "هذا هو الطلب 👆"
                           const bm = priorLookup.bestMatch;
+                          const isOlderThanMonth = (bm.daysAgo || 0) >= 30;
                           const origQuoted =
                             this.rawMsgsById.get(bm.messageId) ||
                             (bm.quotedStub?.key
                               ? { key: bm.quotedStub.key, message: { conversation: bm.quotedStub.text || bm.text || 'طلب مركبة' } }
                               : null);
+                          const sameChatQuoted = origQuoted && bm.chatJid === batch.chatJid ? origQuoted : inquiryRawMsg;
 
-                          await new Promise((r) => setTimeout(r, 700));
-                          let sent2;
-                          if (origQuoted && bm.chatJid === batch.chatJid) {
-                            sent2 = await this.sendMessage(batch.chatJid, 'هذا هو الطلب 👆', {
-                              quotedMsg: origQuoted
-                            });
-                          } else {
-                            sent2 = await this.sendMessage(
+                          if (isOlderThanMonth) {
+                            // >= 30 days old: quote the old order & @mention supervisor asking if it's still valid
+                            const mentionPhones =
+                              analysis.mentionPhones?.length > 0 ? analysis.mentionPhones : ['0539893200'];
+                            const sent1 = await this.sendMessage(
                               batch.chatJid,
-                              `هذا هو الطلب (${bm.dateStr}):\n${bm.text}`,
+                              `يوجد طلب قديم منذ ${bm.daysAgo} يوم ⏳`,
                               { quotedMsg: inquiryRawMsg }
                             );
+                            await new Promise((r) => setTimeout(r, 700));
+                            const msg2Text =
+                              origQuoted && bm.chatJid === batch.chatJid
+                                ? `@${normalizePhoneDigits(mentionPhones[0])} هل الطلب ساري؟ 👆`
+                                : `@${normalizePhoneDigits(mentionPhones[0])} هل هذا الطلب ساري؟ (بتاريخ ${bm.dateStr}):\n${bm.text}`;
+                            const sent2 = await this.sendMessage(batch.chatJid, msg2Text, {
+                              quotedMsg: sameChatQuoted,
+                              mentionPhones
+                            });
+                            autoRepliedOnWhatsApp = true;
+                            autoReplySentText = `${sent1.text} -> ${sent2.text}`;
+                            this.addLog(`طلب عمره ${bm.daysAgo} يوم — تم منشن المسؤول هل الطلب ساري (${batch.chatName})`);
+                          } else {
+                            // < 30 days old: quote technician ("نعم ✅") then quote original order ("نعم، هذا هو الطلب 👆")
+                            const sent1 = await this.sendMessage(batch.chatJid, 'نعم ✅', {
+                              quotedMsg: inquiryRawMsg
+                            });
+                            await new Promise((r) => setTimeout(r, 700));
+                            const msg2Text =
+                              origQuoted && bm.chatJid === batch.chatJid
+                                ? 'نعم، هذا هو الطلب 👆'
+                                : `نعم، هذا هو الطلب (${bm.dateStr}):\n${bm.text}`;
+                            const sent2 = await this.sendMessage(batch.chatJid, msg2Text, {
+                              quotedMsg: sameChatQuoted
+                            });
+                            autoRepliedOnWhatsApp = true;
+                            autoReplySentText = `${sent1.text} -> ${sent2.text}`;
+                            this.addLog(`تم الرد على الاستفسار بـ "نعم" ثم الاقتباس على الطلب الساري (${batch.chatName})`);
                           }
-                          autoRepliedOnWhatsApp = true;
-                          autoReplySentText = `${sent1.text} -> ${sent2.text}`;
-                          this.addLog(`تم الرد على الاستفسار بـ "نعم" ثم الاقتباس على الطلب الأصلي (${batch.chatName})`);
                         } else {
                           const sentRec = await this.sendMessage(batch.chatJid, analysis.suggestedReply, {
                             quotedMsg: inquiryRawMsg,

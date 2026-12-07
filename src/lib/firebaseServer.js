@@ -204,7 +204,7 @@ export async function searchActiveRequestsInFirebase({
   plateNumber = '',
   vinNumber = '',
   queryText = '',
-  maxAgeDays = 65
+  maxAgeDays = 90
 } = {}) {
   const cutoffMs = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
   const [ordersData, messagesData, vehiclesData] = await Promise.all([
@@ -337,7 +337,7 @@ export async function lookupPriorVehicleRequestSummary({
   vinNumber = '',
   queryText = '',
   excludeMsgIds = [],
-  maxAgeDays = 65
+  maxAgeDays = 90
 } = {}) {
   if (!plateNumber && !vinNumber && !queryText) {
     return { found: false, matches: [], summaryText: '' };
