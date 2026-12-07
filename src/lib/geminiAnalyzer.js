@@ -454,22 +454,33 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
 
   const isMaintenance = imageCount > 0 || maintenanceKeywords.some((k) => norm.includes(normalizeArabic(k)));
   const isUrgent = urgentKeywords.some((k) => norm.includes(normalizeArabic(k)));
+  const isOrderLookup =
+    /(هل\s+(في|يوجد|له|لها|لهذه|للمركبه|للسياره|عندكم|عليه)|استفسار\s+عن).*(طلب|تعميد)/i.test(norm) ||
+    /هل\s+له\s+طلب/.test(norm);
+
+  const vinMatch = String(messageText || '').toUpperCase().match(/[A-HJ-NPR-Z0-9]{10,17}/);
+  const vinNumber = vinMatch ? vinMatch[0] : '';
+  const plateMatch = String(messageText || '').match(/([أ-يA-Za-z]\s*[أ-يA-Za-z]\s*[أ-يA-Za-z]\s*\d{1,4}|\d{1,4}\s*[أ-يA-Za-z]\s*[أ-يA-Za-z]\s*[أ-يA-Za-z]|[A-Za-z]{2,3}\s*\d{2,4})/);
+  const plateNumber = plateMatch ? plateMatch[0].trim() : '';
+
   const missingItems = [];
   if (imageCount > 0 && imageCount < 3) {
     missingItems.push(`عدد الصور المرفقة (${imageCount}) أقل من 3 صور (الاستمارة + العداد + القطع)`);
   }
-  if (!messageText.trim()) {
+  if (!messageText.trim() && !isOrderLookup) {
     missingItems.push('لا يوجد نص توضيحي أسفل الصور');
   }
 
-  const hasObservation = isUrgent || missingItems.length > 0;
+  const hasObservation = isUrgent || missingItems.length > 0 || isOrderLookup;
   return {
     isVehicleMaintenance: isMaintenance,
-    isOrder: isMaintenance,
-    intent: isMaintenance ? 'صيانة سيارة' : 'محادثة عادية',
+    isOrder: isMaintenance && !isOrderLookup,
+    isOrderLookup,
+    intent: isOrderLookup ? 'استفسار عن طلب' : isMaintenance ? 'صيانة سيارة' : 'محادثة عادية',
     urgency: isUrgent ? 'عاجل' : hasObservation ? 'متوسط' : 'عادي',
     branchName: matchedBranch,
-    plateNumber: '',
+    plateNumber,
+    vinNumber,
     carModel: '',
     odometerKm: null,
     partsChanged: [],
@@ -478,17 +489,21 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
     missingItems,
     hasObservationOrAnomaly: hasObservation,
     observationSeverity: isUrgent ? 'critical' : hasObservation ? 'warning' : 'info',
-    observationMessage: hasObservation
+    observationMessage: isOrderLookup
+      ? `استفسار عن طلب للمركبة (${plateNumber || vinNumber || messageText.slice(0, 40)})`
+      : hasObservation
       ? `ملاحظة مبدئية في ${matchedBranch} (${senderName}): ${missingItems.join('، ') || 'تحتاج مراجعة'}`
       : '',
-    shouldAutoReplyOnWhatsApp: false,
+    shouldAutoReplyOnWhatsApp: isOrderLookup,
+    mentionPhones: isOrderLookup ? ['0539893200'] : [],
     needsAlert: hasObservation,
     alertTitle: hasObservation ? `ملاحظة من ${chatName || senderName}` : '',
     alertReason: missingItems.join('، ') || 'تحتاج مراجعة',
     itemsSummary: (messageText || `${imageCount} صور مرفقة`).slice(0, 120),
-    suggestedReply:
-      missingItems.length > 0
-        ? `يرجى إرسال كافة الصور المطلوبة (الاستمارة، العداد، القطع) مع توضيح ما تم تغييره.`
-        : `تم استلام الرسالة بنجاح.`
+    suggestedReply: isOrderLookup
+      ? `@966539893200 هل له طلب؟ ${plateNumber ? `(اللوحة: ${plateNumber})` : ''}`.trim()
+      : missingItems.length > 0
+      ? `يرجى إرسال كافة الصور المطلوبة (الاستمارة، العداد، القطع) مع توضيح ما تم تغييره.`
+      : `تم استلام الرسالة بنجاح.`
   };
 }
