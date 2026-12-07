@@ -9,10 +9,10 @@
 const DEFAULT_BRANCHES = ['الفرع الرئيسي', 'فرع الرياض', 'فرع جدة', 'فرع الدمام'];
 const CANDIDATE_MODELS = [
   'gemini-3.5-flash-lite',
-  'gemini-3.5-flash',
   'gemini-3-flash-preview',
-  'gemini-3.8-flash',
-  'gemini-3.1-flash-lite'
+  'gemini-flash-lite-latest',
+  'gemini-3.5-flash',
+  'gemini-3.8-flash'
 ];
 
 function normalizeArabic(str) {
@@ -80,6 +80,11 @@ async function callGeminiJson({ systemPrompt, userParts, apiKey, temperature = 0
         const data = await res.json();
         let rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
         rawText = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
+        const firstBrace = rawText.indexOf('{');
+        const lastBrace = rawText.lastIndexOf('}');
+        if (firstBrace >= 0 && lastBrace > firstBrace) {
+          rawText = rawText.slice(firstBrace, lastBrace + 1);
+        }
         const parsed = JSON.parse(rawText);
         return { ok: true, data: parsed, model };
       }
@@ -375,9 +380,14 @@ ${messagesSummary}
 ${vehiclesSummary}
 ${matchedBlock}
 
-أرجع JSON فقط بهذا الشكل الدقيق:
+أسلوب التنسيق المطلوب داخل حقل "reply":
+- ممنوع كتابة فقرات نصية طويلة متصلة.
+- عند عرض بيانات سيارة أو أكثر أو طلبات أو رسائل، اعرضها دائماً على شكل جدول Markdown منسق (تُفصل الأسطر بـ \\n داخل نص JSON) مع رموز إيموجي واضحة: 🚗 المركبة، 🔢 اللوحة، 🧾 الهيكل، 📏 العداد، 🔧 المطلوب/الخدمة، 🏢 القروب، 📅 التاريخ، 📌 الحالة.
+- اختم بسطر سؤال مختصر إن لزم.
+
+أرجع JSON صالحاً فقط بهذا الشكل الدقيق:
 {
-  "reply": "ردك المباشر باللغة العربية، ويجب أن يكون منسقاً لسهولة القراءة السريعة في ثوانٍ:\n- ممنوع كتابة فقرات طويلة متصلة!\n- عند عرض بيانات مركبة واحدة أو أكثر أو طلبات متعددة، اعرضها دائماً على شكل جدول Markdown منسق مع رموز إيموجي توضيحية (مثل 🚗 المركبة، 🔢 اللوحة، 🧾 الهيكل، 📏 العداد، 🔧 المتطلبات، 🏢 القروب، 📅 التاريخ، 📌 الحالة).\n- اختم بسؤال مختصر عند الحاجة.",
+  "reply": "ردك المنظم بالعربية على شكل عناوين مختصرة وجدول Markdown مع رموز إيموجي",
   "companySummaryUpdate": "نص محدّث شامل لطبيعة العمل إذا شرح لك صاحب العمل تفاصيل جديدة عن عمله، وإلا null",
   "rulesUpdates": [
     {
@@ -425,6 +435,34 @@ ${matchedBlock}
       clearChat: Boolean(result.data.clearChat),
       engine: result.model
     };
+  }
+
+  // Graceful structured table fallback if all Gemini models are temporarily unavailable
+  if (
+    matchedHistory &&
+    (matchedHistory.orders?.length > 0 || matchedHistory.vehicles?.length > 0 || matchedHistory.messages?.length > 0)
+  ) {
+    const rows = [
+      ...(matchedHistory.vehicles || []).slice(0, 4).map(
+        (v) =>
+          `| 🚗 ${v.carModel || '-'} | 🔢 ${v.plateNumber || '-'} | 📏 ${v.odometerKm ?? '-'} كم | 🔧 ${(v.partsChanged || []).join('، ') || (v.rawMessage || '-').slice(0, 40)} | 🏢 ${v.branchName || v.chatName || '-'} |`
+      ),
+      ...(matchedHistory.orders || []).slice(0, 4).map(
+        (o) =>
+          `| 📋 طلب | 🔢 ${o.plateNumber || '-'} | 🧾 ${o.vinNumber || '-'} | 🔧 ${(o.itemsSummary || o.rawMessage || '-').slice(0, 45)} | 🏢 ${o.branchName || '-'} |`
+      )
+    ];
+    if (rows.length > 0) {
+      return {
+        ok: true,
+        reply: `📋 **نتائج البحث المطابقة من السجل:**\n\n| النوع / المركبة | 🔢 اللوحة | 📏 العداد / الهيكل | 🔧 التفاصيل | 🏢 القروب |\n| --- | --- | --- | --- | --- |\n${rows.join('\n')}`,
+        companySummaryUpdate: null,
+        rulesUpdates: [],
+        whatsappActions: [],
+        clearChat: false,
+        engine: 'archive-table-fallback'
+      };
+    }
   }
 
   return {
