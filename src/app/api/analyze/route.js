@@ -147,7 +147,7 @@ export async function POST(request) {
         await pushVehicleRecordToFirebase(savedVehicle);
       }
 
-      if (analysis.isOrder) {
+      if (analysis.isOrder && !analysis.isOrderLookup) {
         const ordersToSave =
           Array.isArray(analysis.extractedOrders) && analysis.extractedOrders.length > 0
             ? analysis.extractedOrders

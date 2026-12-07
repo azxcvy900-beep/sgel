@@ -249,10 +249,11 @@ ${recentVehiclesBlock}
           }))
       : [];
 
+    const isLookupFlag = Boolean(p.isOrderLookup);
     return {
       isVehicleMaintenance: Boolean(p.isVehicleMaintenance || p.plateNumber || p.vinNumber || imageParts.length > 0),
-      isOrder: Boolean(p.isOrder || p.isVehicleMaintenance || extractedOrders.length > 0),
-      isOrderLookup: Boolean(p.isOrderLookup),
+      isOrder: !isLookupFlag && Boolean(p.isOrder || p.isVehicleMaintenance || extractedOrders.length > 0),
+      isOrderLookup: isLookupFlag,
       intent: p.intent || (imageParts.length > 0 ? 'صيانة سيارة' : 'استفسار'),
       urgency: p.urgency || (p.observationSeverity === 'critical' ? 'عاجل' : 'متوسط'),
       branchName: p.branchName || chatName || 'غير محدد',

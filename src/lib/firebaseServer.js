@@ -185,6 +185,46 @@ function normalizePlateCompact(str) {
     .replace(/[^A-Z0-9\u0621-\u064A]/g, '');
 }
 
+const SAUDI_AR_TO_EN = {
+  ا: 'A',
+  ب: 'B',
+  ح: 'J',
+  د: 'D',
+  ر: 'R',
+  س: 'S',
+  ص: 'X',
+  ط: 'T',
+  ع: 'E',
+  ق: 'G',
+  ك: 'K',
+  ل: 'L',
+  م: 'Z',
+  ن: 'N',
+  ه: 'H',
+  و: 'U',
+  ي: 'V'
+};
+
+function canonicalSaudiPlate(str) {
+  const norm = normalizePlateCompact(str);
+  const digits = norm.replace(/[^\d]/g, '');
+  const rawLetters = norm.replace(/[\d]/g, '');
+  const mappedLetters = Array.from(rawLetters)
+    .map((ch) => SAUDI_AR_TO_EN[ch] || ch)
+    .sort()
+    .join('');
+  return { digits, letters: mappedLetters, combined: `${mappedLetters}${digits}` };
+}
+
+function isInquiryOrBotText(text = '') {
+  const t = String(text || '').trim();
+  if (!t) return false;
+  if (t.length <= 28 && /(هل|خل)\s*(في|به|له|لها|يوجد)?\s*طلب/.test(t)) return true;
+  return /^(استفسار عن (وجود )?طلب|@966\d+|✅\s*يوجد طلب|يوجد طلب (قديم|ساري)|انتظر\s*⏳|نعم\s*✅|نعم،?\s*هذا (هو )?الطلب|هذا طلبها)/.test(
+    t
+  );
+}
+
 function extractNumbersToken(str) {
   const m = String(str || '').match(/\d{1,5}/g);
   return m || [];
@@ -246,8 +286,12 @@ export async function searchActiveRequestsInFirebase({
     }
 
     if (normPlate && normPlate.length >= 3) {
+      const qCanon = canonicalSaudiPlate(normPlate);
+      const iCanon = canonicalSaudiPlate(iPlate || fieldsText);
       if (iPlate && iPlate === normPlate) score += 100;
-      else if (compactAll.includes(normPlate)) score += 85;
+      else if (qCanon.digits.length >= 3 && qCanon.letters.length >= 2 && iCanon.digits === qCanon.digits && iCanon.letters === qCanon.letters) {
+        score += 95;
+      } else if (compactAll.includes(normPlate)) score += 85;
       else if (plateDigits.length >= 3 && plateLetters.length >= 2) {
         const hasDigits = compactAll.includes(plateDigits) || extractNumbersToken(fieldsText).includes(plateDigits);
         const hasLetters = compactAll.includes(plateLetters);
@@ -274,11 +318,29 @@ export async function searchActiveRequestsInFirebase({
       if (!o) continue;
       const ts = o.createdAt || 0;
       if (ts && ts < cutoffMs) continue;
+      if (isInquiryOrBotText(o.itemsSummary) || isInquiryOrBotText(o.rawMessage)) continue;
+      const msgObj = o.messageId && messagesData ? messagesData[o.messageId] : null;
+      if (msgObj?.analysis?.isOrderLookup) continue;
+      // If order already has a specific plateNumber and user asked for a DIFFERENT plate, skip multi-blob false hits
+      if (normPlate && o.plateNumber) {
+        const qC = canonicalSaudiPlate(normPlate);
+        const oC = canonicalSaudiPlate(o.plateNumber);
+        if (qC.digits && oC.digits && qC.digits !== oC.digits) continue;
+      }
       const blob = [o.plateNumber, o.vinNumber, o.carModel, o.itemsSummary, o.rawMessage, o.customerName, o.branchName]
         .filter(Boolean)
         .join(' ');
       const s = scoreItem(blob, o.vinNumber, o.plateNumber);
-      if (s > 0) matchedOrders.push({ ...o, _score: s, _source: 'order' });
+      if (s > 0) {
+        const hasVinOrEmailFmt = Boolean(o.vinNumber || /----/.test(o.rawMessage || ''));
+        matchedOrders.push({
+          ...o,
+          phone: o.phone || msgObj?.phone || '',
+          quotedStub: o.quotedStub || msgObj?.quotedStub || null,
+          _score: s + (hasVinOrEmailFmt ? 40 : 0),
+          _source: 'order'
+        });
+      }
     }
   }
 
@@ -286,6 +348,10 @@ export async function searchActiveRequestsInFirebase({
   if (messagesData && typeof messagesData === 'object') {
     for (const m of Object.values(messagesData)) {
       if (!m || m.fromMe) continue;
+      const mid = String(m.id || '');
+      if (mid.startsWith('sent_') || mid.startsWith('3EB0')) continue;
+      if (m.analysis?.isOrderLookup || m.analysis?.intent === 'استفسار عن طلب') continue;
+      if (isInquiryOrBotText(m.text) || isInquiryOrBotText(m.analysis?.itemsSummary)) continue;
       const ts = m.timestamp || 0;
       if (ts && ts < cutoffMs) continue;
       const blob = [
@@ -299,7 +365,15 @@ export async function searchActiveRequestsInFirebase({
         .filter(Boolean)
         .join(' ');
       const s = scoreItem(blob, m.analysis?.vinNumber, m.analysis?.plateNumber);
-      if (s > 0) matchedMessages.push({ ...m, _score: s, _source: 'message' });
+      if (s > 0) {
+        const hasVinOrEmailFmt = Boolean(m.analysis?.vinNumber || /[A-HJ-NPR-Z0-9]{10,17}/.test(m.text || '') || /----/.test(m.text || ''));
+        const isFocusedSingleOrder = (m.text || '').length < 240 ? 35 : 0;
+        matchedMessages.push({
+          ...m,
+          _score: s + (hasVinOrEmailFmt ? 50 : 0) + isFocusedSingleOrder,
+          _source: 'message'
+        });
+      }
     }
   }
 
@@ -357,9 +431,11 @@ export async function lookupPriorVehicleRequestSummary({
     if (excluded.has(o.messageId) || excluded.has(o.id)) continue;
     candidates.push({
       ts: o.createdAt || 0,
+      score: o._score || 0,
       source: 'طلب مسجل',
       chatJid: o.chatJid || '',
       messageId: o.messageId || '',
+      phone: o.phone || '',
       quotedStub: o.quotedStub || null,
       branchName: o.branchName || '',
       plateNumber: o.plateNumber || '',
@@ -370,13 +446,14 @@ export async function lookupPriorVehicleRequestSummary({
 
   for (const m of res.messages) {
     if (excluded.has(m.id)) continue;
-    // Skip duplicate messages that are just someone else asking "هل له طلب"
-    if (/هل\s+(له|لها|في|يوجد)\s+طلب/.test(m.text || '')) continue;
+    if (isInquiryOrBotText(m.text)) continue;
     candidates.push({
       ts: m.timestamp || 0,
+      score: m._score || 0,
       source: `رسالة (${m.chatName || m.senderName || 'واتساب'})`,
       chatJid: m.chatJid || '',
       messageId: m.id || '',
+      phone: m.phone || '',
       quotedStub: m.quotedStub || null,
       branchName: m.chatName || '',
       plateNumber: m.analysis?.plateNumber || '',
@@ -385,7 +462,7 @@ export async function lookupPriorVehicleRequestSummary({
     });
   }
 
-  candidates.sort((a, b) => b.ts - a.ts);
+  candidates.sort((a, b) => (b.score - a.score) || (b.ts - a.ts));
   const top = candidates.slice(0, 3);
   if (top.length === 0) {
     return { found: false, matches: [], summaryText: '' };

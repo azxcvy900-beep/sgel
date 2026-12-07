@@ -665,26 +665,54 @@ function createWhatsAppManager() {
                         if (analysis.isOrderLookup && priorLookup.found && priorLookup.bestMatch) {
                           const bm = priorLookup.bestMatch;
                           const isOlderThanMonth = (bm.daysAgo || 0) >= 30;
-                          const origQuoted =
+                          let origQuoted =
                             this.rawMsgsById.get(bm.messageId) ||
                             (bm.quotedStub?.key
                               ? { key: bm.quotedStub.key, message: { conversation: bm.quotedStub.text || bm.text || 'طلب مركبة' } }
                               : null);
+
+                          // Reconstruct valid Baileys quote key for older stored messages (handling @lid vs @s.whatsapp.net)
+                          if (!origQuoted && bm.messageId && bm.chatJid) {
+                            let participantJid;
+                            if (bm.chatJid.endsWith('@g.us') && bm.phone) {
+                              const parts = this.groupParticipants.get(bm.chatJid) || [];
+                              const matchedP = parts.find((p) =>
+                                String(p?.id || '').split('@')[0].split(':')[0] === bm.phone
+                              );
+                              if (matchedP?.id) {
+                                participantJid = matchedP.id;
+                              } else {
+                                participantJid =
+                                  bm.phone.length >= 14 && !bm.phone.startsWith('966')
+                                    ? `${bm.phone}@lid`
+                                    : `${bm.phone}@s.whatsapp.net`;
+                              }
+                            }
+                            origQuoted = {
+                              key: {
+                                remoteJid: bm.chatJid,
+                                fromMe: false,
+                                id: bm.messageId,
+                                ...(participantJid ? { participant: participantJid } : {})
+                              },
+                              message: { conversation: bm.text || 'طلب مركبة' }
+                            };
+                          }
+
                           const sameChatQuoted = origQuoted && bm.chatJid === batch.chatJid ? origQuoted : inquiryRawMsg;
 
                           if (isOlderThanMonth) {
-                            // >= 30 days old: quote the old order & @mention supervisor asking if it's still valid
                             const mentionPhones =
                               analysis.mentionPhones?.length > 0 ? analysis.mentionPhones : ['0539893200'];
                             const sent1 = await this.sendMessage(
                               batch.chatJid,
-                              `يوجد طلب قديم منذ ${bm.daysAgo} يوم ⏳`,
+                              `نعم ✅ (طلب قديم منذ ${bm.daysAgo} يوم)`,
                               { quotedMsg: inquiryRawMsg }
                             );
                             await new Promise((r) => setTimeout(r, 700));
                             const msg2Text =
                               origQuoted && bm.chatJid === batch.chatJid
-                                ? `@${normalizePhoneDigits(mentionPhones[0])} هل الطلب ساري؟ 👆`
+                                ? `@${normalizePhoneDigits(mentionPhones[0])} هذا طلبها — هل الطلب ساري؟`
                                 : `@${normalizePhoneDigits(mentionPhones[0])} هل هذا الطلب ساري؟ (بتاريخ ${bm.dateStr}):\n${bm.text}`;
                             const sent2 = await this.sendMessage(batch.chatJid, msg2Text, {
                               quotedMsg: sameChatQuoted,
@@ -694,21 +722,21 @@ function createWhatsAppManager() {
                             autoReplySentText = `${sent1.text} -> ${sent2.text}`;
                             this.addLog(`طلب عمره ${bm.daysAgo} يوم — تم منشن المسؤول هل الطلب ساري (${batch.chatName})`);
                           } else {
-                            // < 30 days old: quote technician ("نعم ✅") then quote original order ("نعم، هذا هو الطلب 👆")
+                            // < 30 days: 1) quote technician ("نعم ✅"), 2) quote original company order ("هذا طلبها 👆")
                             const sent1 = await this.sendMessage(batch.chatJid, 'نعم ✅', {
                               quotedMsg: inquiryRawMsg
                             });
                             await new Promise((r) => setTimeout(r, 700));
                             const msg2Text =
                               origQuoted && bm.chatJid === batch.chatJid
-                                ? 'نعم، هذا هو الطلب 👆'
-                                : `نعم، هذا هو الطلب (${bm.dateStr}):\n${bm.text}`;
+                                ? 'هذا طلبها 👆'
+                                : `هذا طلبها (${bm.dateStr}):\n${bm.text}`;
                             const sent2 = await this.sendMessage(batch.chatJid, msg2Text, {
                               quotedMsg: sameChatQuoted
                             });
                             autoRepliedOnWhatsApp = true;
                             autoReplySentText = `${sent1.text} -> ${sent2.text}`;
-                            this.addLog(`تم الرد على الاستفسار بـ "نعم" ثم الاقتباس على الطلب الساري (${batch.chatName})`);
+                            this.addLog(`تم الرد بـ "نعم" ثم التشيير على الطلب الأصلي بـ "هذا طلبها" (${batch.chatName})`);
                           }
                         } else {
                           const sentRec = await this.sendMessage(batch.chatJid, analysis.suggestedReply, {
@@ -724,7 +752,7 @@ function createWhatsAppManager() {
                       }
                     }
 
-                    if (analysis.isOrder) {
+                    if (analysis.isOrder && !analysis.isOrderLookup) {
                       const primaryMsgObj = batch.primaryRawMsg || batch.rawMsgs[batch.rawMsgs.length - 1];
                       const primaryQuotedStub = primaryMsgObj?.key?.id
                         ? {
