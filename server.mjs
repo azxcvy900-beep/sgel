@@ -15,7 +15,8 @@ import {
   pushPrivateChatMessageToFirebase,
   getRulesContextFromFirebase,
   getRecentVehicleRecordsFromFirebase,
-  getBranchesFromFirebase
+  getBranchesFromFirebase,
+  lookupPriorVehicleRequestSummary
 } from './src/lib/firebaseServer.js';
 
 const makeWASocket = baileysPkg.makeWASocket || baileysPkg.default;
@@ -162,12 +163,62 @@ function createWhatsAppManager() {
           auth: state,
           logger: pino({ level: 'silent' }),
           browser: ['Ubuntu', 'Chrome', '22.04'],
-          syncFullHistory: false
+          syncFullHistory: true
         });
 
         this.sock = sock;
 
         sock.ev.on('creds.update', saveCreds);
+
+        // Index synced historical WhatsApp messages (up to last 65 days) for VIN/plate lookup
+        sock.ev.on('messaging-history.set', async ({ messages: histMsgs = [], chats: histChats = [] }) => {
+          for (const ch of histChats) {
+            if (ch?.id && ch?.name && ch.id.endsWith('@g.us')) {
+              this.groupNames.set(ch.id, ch.name);
+            }
+          }
+          const cutoffMs = Date.now() - 65 * 24 * 60 * 60 * 1000;
+          const usable = histMsgs
+            .map((hm) => {
+              const chatJid = hm.key?.remoteJid || '';
+              const text = extractTextFromMessage(hm);
+              const ts = hm.messageTimestamp ? Number(hm.messageTimestamp) * 1000 : 0;
+              if (!chatJid || !text || !ts || ts < cutoffMs) return null;
+              if (chatJid === 'status@broadcast' || chatJid.endsWith('@newsletter')) return null;
+              const msgId = (hm.key?.id || `hist_${ts}_${Math.random().toString(36).slice(2, 5)}`).replace(/[^a-zA-Z0-9_-]/g, '_');
+              const senderJid = hm.key?.participant || chatJid;
+              const phone = senderJid.split('@')[0];
+              return {
+                id: msgId,
+                chatJid,
+                chatName: this.groupNames.get(chatJid) || hm.pushName || phone,
+                senderName: hm.pushName || phone,
+                phone,
+                text,
+                photoCount: 0,
+                timestamp: ts,
+                fromMe: Boolean(hm.key?.fromMe),
+                isGroup: chatJid.endsWith('@g.us'),
+                analysis: null
+              };
+            })
+            .filter(Boolean)
+            .sort((a, b) => b.timestamp - a.timestamp)
+            .slice(0, 250);
+
+          if (usable.length > 0) {
+            const existingIds = new Set(this.messages.map((m) => m.id));
+            const newOnes = usable.filter((u) => !existingIds.has(u.id));
+            this.messages = [...this.messages, ...newOnes]
+              .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+              .slice(0, 500);
+
+            this.addLog(`تمت فهرسة ${newOnes.length} رسالة سابقة من أرشيف واتساب للبحث`);
+            for (const item of newOnes.slice(0, 120)) {
+              await pushMessageToFirebase(item);
+            }
+          }
+        });
 
         sock.ev.on('presence.update', ({ id: pChatJid, presences }) => {
           if (!pChatJid || !presences) return;
@@ -307,7 +358,7 @@ function createWhatsAppManager() {
               analysis: null
             };
 
-            this.messages = [record, ...this.messages].slice(0, 150);
+            this.messages = [record, ...this.messages].slice(0, 500);
             pushMessageToFirebase(record);
 
             // Batch consecutive photos + text from the same sender/chat & respect typing presence
@@ -390,6 +441,37 @@ function createWhatsAppManager() {
                     });
 
                     const primaryId = batch.msgIds[batch.msgIds.length - 1];
+
+                    // 2-Step Lookup across last 65 days if technician asked "هل له طلب" or sent plate/VIN lookup
+                    let priorLookup = { found: false, summaryText: '', bestMatch: null };
+                    if (analysis.isOrderLookup && (analysis.plateNumber || analysis.vinNumber || combinedText)) {
+                      priorLookup = await lookupPriorVehicleRequestSummary({
+                        plateNumber: analysis.plateNumber,
+                        vinNumber: analysis.vinNumber,
+                        queryText: combinedText,
+                        excludeMsgIds: batch.msgIds,
+                        maxAgeDays: 65
+                      });
+                      if (priorLookup.found && priorLookup.bestMatch) {
+                        const bm = priorLookup.bestMatch;
+                        analysis.matchedPriorRequest = priorLookup.summaryText;
+                        const label = [
+                          analysis.plateNumber ? `اللوحة: ${analysis.plateNumber}` : '',
+                          analysis.vinNumber ? `الهيكل: ${analysis.vinNumber}` : ''
+                        ]
+                          .filter(Boolean)
+                          .join(' | ');
+                        const mentionTag =
+                          analysis.mentionPhones?.length > 0 ? `@${normalizePhoneDigits(analysis.mentionPhones[0])} ` : '';
+                        analysis.suggestedReply = `${mentionTag}✅ يوجد طلب ساري لهذه المركبة (${label || 'مطابقة'}) بتاريخ ${bm.dateStr} (منذ ${bm.daysAgo} يوم):\n${bm.text}`;
+                        analysis.shouldAutoReplyOnWhatsApp = true;
+                        analysis.hasObservationOrAnomaly = true;
+                        analysis.observationSeverity = 'info';
+                        analysis.alertTitle = `طلب ساري موجود (${analysis.plateNumber || analysis.vinNumber || batch.chatName})`;
+                        analysis.observationMessage = `تم العثور على طلب سابق للمركبة في أرشيف آخر 65 يوماً:\n${priorLookup.summaryText}`;
+                      }
+                    }
+
                     this.messages = this.messages.map((m) =>
                       batch.msgIds.includes(m.id) ? { ...m, analysis } : m
                     );
@@ -397,7 +479,7 @@ function createWhatsAppManager() {
                     if (updatedRec) pushMessageToFirebase(updatedRec);
 
                     const now = Date.now();
-                    if (analysis.isVehicleMaintenance || batch.images.length > 0 || analysis.plateNumber) {
+                    if (analysis.isVehicleMaintenance || batch.images.length > 0 || analysis.plateNumber || analysis.vinNumber) {
                       await pushVehicleRecordToFirebase({
                         id: `veh_${now}_${Math.random().toString(36).slice(2, 5)}`,
                         messageId: primaryId,
@@ -406,6 +488,7 @@ function createWhatsAppManager() {
                         branchName: analysis.branchName || batch.chatName || 'غير محدد',
                         senderName: batch.senderName,
                         plateNumber: analysis.plateNumber || '',
+                        vinNumber: analysis.vinNumber || '',
                         carModel: analysis.carModel || '',
                         odometerKm: analysis.odometerKm ?? null,
                         partsChanged: analysis.partsChanged || [],
@@ -449,6 +532,9 @@ function createWhatsAppManager() {
                         chatJid: batch.chatJid,
                         customerName: batch.isGroup ? `${batch.chatName} (${batch.senderName})` : batch.senderName,
                         phone: batch.phone,
+                        plateNumber: analysis.plateNumber || '',
+                        vinNumber: analysis.vinNumber || '',
+                        carModel: analysis.carModel || '',
                         itemsSummary: analysis.itemsSummary || combinedText || `${batch.images.length} صور صيانة`,
                         rawMessage: combinedText,
                         branchName: analysis.branchName || batch.chatName || 'غير محدد',

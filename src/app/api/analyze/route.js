@@ -9,7 +9,8 @@ import {
   pushPrivateChatMessageToFirebase,
   getRulesContextFromFirebase,
   getRecentVehicleRecordsFromFirebase,
-  getBranchesFromFirebase
+  getBranchesFromFirebase,
+  lookupPriorVehicleRequestSummary
 } from '../../../lib/firebaseServer';
 
 export const dynamic = 'force-dynamic';
@@ -80,6 +81,26 @@ export async function POST(request) {
     const msgId = `msg_${now}_${Math.random().toString(36).slice(2, 5)}`;
     const resolvedJid = chatJid || (phone ? `${phone.replace(/[^\d]/g, '')}@s.whatsapp.net` : 'manual@local');
 
+    // 2-Step 65-day lookup for prior vehicle requests (VIN / plate)
+    if (analysis.isOrderLookup && (analysis.plateNumber || analysis.vinNumber || cleanText)) {
+      const priorLookup = await lookupPriorVehicleRequestSummary({
+        plateNumber: analysis.plateNumber,
+        vinNumber: analysis.vinNumber,
+        queryText: cleanText,
+        excludeMsgIds: [msgId],
+        maxAgeDays: 65
+      });
+      if (priorLookup.found && priorLookup.bestMatch) {
+        const bm = priorLookup.bestMatch;
+        analysis.matchedPriorRequest = priorLookup.summaryText;
+        analysis.suggestedReply = `✅ يوجد طلب ساري لهذه المركبة بتاريخ ${bm.dateStr} (منذ ${bm.daysAgo} يوم):\n${bm.text}`;
+        analysis.hasObservationOrAnomaly = true;
+        analysis.observationSeverity = 'info';
+        analysis.alertTitle = `طلب ساري موجود (${analysis.plateNumber || analysis.vinNumber || chatName})`;
+        analysis.observationMessage = `تم العثور على طلب سابق للمركبة خلال آخر 65 يوماً:\n${priorLookup.summaryText}`;
+      }
+    }
+
     let savedOrder = null;
     let savedAlert = null;
     let savedVehicle = null;
@@ -100,7 +121,7 @@ export async function POST(request) {
         analysis
       });
 
-      if (analysis.isVehicleMaintenance || imageList.length > 0 || analysis.plateNumber) {
+      if (analysis.isVehicleMaintenance || imageList.length > 0 || analysis.plateNumber || analysis.vinNumber) {
         savedVehicle = {
           id: `veh_${now}_${Math.random().toString(36).slice(2, 5)}`,
           messageId: msgId,
@@ -109,6 +130,7 @@ export async function POST(request) {
           branchName: analysis.branchName || chatName || 'غير محدد',
           senderName,
           plateNumber: analysis.plateNumber || '',
+          vinNumber: analysis.vinNumber || '',
           carModel: analysis.carModel || '',
           odometerKm: analysis.odometerKm ?? null,
           partsChanged: analysis.partsChanged || [],
@@ -132,6 +154,9 @@ export async function POST(request) {
           chatJid: resolvedJid,
           customerName: chatName ? `${chatName} (${senderName})` : senderName,
           phone,
+          plateNumber: analysis.plateNumber || '',
+          vinNumber: analysis.vinNumber || '',
+          carModel: analysis.carModel || '',
           itemsSummary: analysis.itemsSummary || cleanText || 'معاملة صيانة سيارة',
           rawMessage: cleanText,
           branchName: analysis.branchName || chatName || 'غير محدد',

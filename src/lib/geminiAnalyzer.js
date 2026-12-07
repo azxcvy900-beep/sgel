@@ -154,9 +154,12 @@ ${rulesBlock}
    - سجل السيارات السابق (هل العداد الحالي أقل من السابق؟ هل نفس القطعة تغيرت قبل أيام قليلة؟ هل اللوحة أو الشركة متضاربة؟ هل توجد صورة ناقصة أو غير واضحة؟ هل هناك أي شيء غريب أو مريب في النص أو الصور؟).
 3. حدد الشركة/الفرع/القروب المعني: اعتمد اسم القروب (${chatName || 'غير محدد'}) أو الشركة الظاهرة في الاستمارة/النص، وطابقه مع قائمة الفروع إن ناسبت: ${JSON.stringify(branchList)}.
 4. إذا لاحظت أي خطأ، نقص صورة، قراءة شاذة، تناقض، أو شيء غريب يستحق تنبيه صاحب العمل في "الدردشة الخاصة"، فعّل \`hasObservationOrAnomaly: true\` واكتب رسالة تنبيه واضحة ومباشرة له بصيغة المساعد الشخصي (\`observationMessage\`).
-5. **الرد التلقائي على المرسل أو المنشن في واتساب (\`shouldAutoReplyOnWhatsApp\` و \`mentionPhones\`):**
+5. **تمييز طلبات الصيانة (رقم الهيكل VIN + اللوحة + المتطلبات) مقابل الاستفسار عن وجود طلب:**
+   - إذا كانت الرسالة عبارة عن **طلب تعميد/صيانة جديد** يحتوي نصاً على (رقم هيكل/شاصي VIN + رقم لوحة + متطلبات الصيانة المطلوبة): استخرج \`plateNumber\` و\`vinNumber\` و\`itemsSummary\` بدقة، واجعل \`isOrder: true\` و\`isOrderLookup: false\` و\`shouldAutoReplyOnWhatsApp: false\` (ليُحفظ الطلب في قاعدة البيانات للبحث خلال شهر إلى شهرين دون إرسال رد مزعج للمرسل).
+   - إذا كانت الرسالة **سؤالاً أو استفساراً عن وجود طلب للمركبة** (مثل: "هل لهذه المركبة طلب؟" أو "هل له طلب؟" مع صورة لوحة/استمارة أو رقم هيكل): اجعل \`isOrderLookup: true\`.
+6. **الرد التلقائي على المرسل أو المنشن في واتساب (\`shouldAutoReplyOnWhatsApp\` و \`mentionPhones\`):**
    - افحص قواعد صاحب العمل الفعّالة في الأعلى بدقة:
-   - **أولاً (الاستفسار عن طلب سيارة ومنشن المسؤول):** إذا كانت الرسالة استفساراً عن وجود طلب سيارة (مثل "هل في طلب للسيارة هذي؟" أو إرسال صورة لوحة للسؤال عن طلب) وكانت القواعد تحدد مسؤولاً للمنشن (مثل \`0539893200\`)، فاجعل \`shouldAutoReplyOnWhatsApp: true\` وضع رقم المسؤول في \`mentionPhones: ["0539893200"]\` واكتب في \`suggestedReply\` منشن المسؤول بصيغة \`@966539893200\` مع السؤال (مثال: \`@966539893200 هل له طلب؟ (اللوحة: ...)\`).
+   - **أولاً (الاستفسار عن طلب سيارة ومنشن المسؤول):** إذا كانت الرسالة استفساراً عن وجود طلب سيارة (\`isOrderLookup: true\`) وكانت القواعد تحدد مسؤولاً للمنشن (مثل \`0539893200\`)، فاجعل \`shouldAutoReplyOnWhatsApp: true\` وضع رقم المسؤول في \`mentionPhones: ["0539893200"]\` واكتب في \`suggestedReply\` منشن المسؤول بصيغة \`@966539893200\` مع السؤال (مثال: \`@966539893200 هل له طلب؟ (اللوحة: ...)\`).
    - **ثانياً (نقص الصور أو عدم وضوح اللوحة أو مخالفة العداد):** إذا كانت قواعده تقضي بإرسال تنبيه تلقائي للمرسل عند وجود نقص في الصور الثلاث (الاستمارة، العداد الكلي، القطعة) أو عدم وضوح رقم اللوحة أو استخدام عداد الرحلات (Trip) أو اختلاف اللوحة بين النص والاستمارة، فاجعل \`shouldAutoReplyOnWhatsApp: true\` **فقط عندما يوجد هذا النقص أو الخلل**، واكتب في \`suggestedReply\` رسالة مهذبة ومختصرة ومباشرة للمرسل (وسيتم ربطها تلقائياً برد مقتبس على نفس رسالته وصوره).
    - **ثالثاً:** إذا كانت المعاملة مكتملة وسليمة تماماً ولا تستدعي استفساراً، اجعل \`shouldAutoReplyOnWhatsApp: false\`.
 
@@ -164,10 +167,12 @@ ${rulesBlock}
 {
   "isVehicleMaintenance": true أو false,
   "isOrder": true أو false,
-  "intent": "صيانة سيارة" | "طلب جديد" | "متابعة طلب" | "متابعة فرع" | "شكوى" | "استفسار" | "محادثة عادية",
+  "isOrderLookup": true أو false,
+  "intent": "صيانة سيارة" | "طلب جديد" | "استفسار عن طلب" | "متابعة طلب" | "متابعة فرع" | "شكوى" | "استفسار" | "محادثة عادية",
   "urgency": "عاجل" | "متوسط" | "عادي",
   "branchName": "اسم الشركة أو القروب أو الفرع",
   "plateNumber": "رقم اللوحة المستخرج (تُكتب الأحرف عربية والأرقام إنجليزية إن نصت القواعد)، أو فارغ",
+  "vinNumber": "رقم الهيكل / الشاصي (VIN) إن وجد في النص أو صورة الاستمارة بدون مسافات، أو فارغ",
   "carModel": "نوع وموديل السيارة أو فارغ",
   "odometerKm": رقم صحيح للعداد أو null إذا لم يُقرأ,
   "partsChanged": ["قطعة 1", "قطعة 2"],
@@ -217,12 +222,14 @@ ${recentVehiclesBlock}
         : null;
 
     return {
-      isVehicleMaintenance: Boolean(p.isVehicleMaintenance || p.plateNumber || imageParts.length > 0),
+      isVehicleMaintenance: Boolean(p.isVehicleMaintenance || p.plateNumber || p.vinNumber || imageParts.length > 0),
       isOrder: Boolean(p.isOrder || p.isVehicleMaintenance),
+      isOrderLookup: Boolean(p.isOrderLookup),
       intent: p.intent || (imageParts.length > 0 ? 'صيانة سيارة' : 'استفسار'),
       urgency: p.urgency || (p.observationSeverity === 'critical' ? 'عاجل' : 'متوسط'),
       branchName: p.branchName || chatName || 'غير محدد',
       plateNumber: (p.plateNumber || '').trim(),
+      vinNumber: (p.vinNumber || '').trim().toUpperCase(),
       carModel: (p.carModel || '').trim(),
       odometerKm: odometerNum,
       partsChanged: Array.isArray(p.partsChanged) ? p.partsChanged.filter(Boolean) : [],
@@ -273,10 +280,28 @@ export async function chatWithGeminiMonitor({
   recentOrders = [],
   recentAlerts = [],
   recentMessages = [],
+  matchedHistory = null,
   chatHistory = [],
   apiKey = ''
 }) {
   const rulesBlock = formatRulesForPrompt(rulesContext);
+
+  const matchedBlock =
+    matchedHistory &&
+    (matchedHistory.orders?.length > 0 || matchedHistory.messages?.length > 0 || matchedHistory.vehicles?.length > 0)
+      ? `\nنتائج البحث من أرشيف آخر 65 يوماً المطابقة لرسالة المستخدم الآن:\n${[
+          ...(matchedHistory.orders || []).map(
+            (o) =>
+              `- [طلب سابق بتاريخ ${o.createdAt ? new Date(o.createdAt).toLocaleDateString('ar-SA') : ''}] اللوحة: ${o.plateNumber || '-'} | الهيكل: ${o.vinNumber || '-'} | الفرع/القروب: ${o.branchName || '-'} | المتطلبات: ${o.itemsSummary || o.rawMessage} | الحالة: ${o.status}`
+          ),
+          ...(matchedHistory.messages || []).map(
+            (m) =>
+              `- [رسالة واتساب بتاريخ ${m.timestamp ? new Date(m.timestamp).toLocaleDateString('ar-SA') : ''}] من ${m.chatName || m.senderName}: "${m.text}"`
+          )
+        ]
+          .slice(0, 20)
+          .join('\n')}`
+      : '';
 
   const vehiclesSummary = Array.isArray(vehicleHistory) && vehicleHistory.length > 0
     ? vehicleHistory
@@ -346,6 +371,7 @@ ${messagesSummary}
 
 أحدث سجل السيارات المصورة:
 ${vehiclesSummary}
+${matchedBlock}
 
 أرجع JSON فقط بهذا الشكل الدقيق:
 {

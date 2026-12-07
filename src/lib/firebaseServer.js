@@ -166,13 +166,242 @@ export async function getRecentAlertsFromFirebase(limit = 20) {
     .slice(0, limit);
 }
 
-export async function getRecentMessagesFromFirebase(limit = 25) {
+export async function getRecentMessagesFromFirebase(limit = 100) {
   const data = await rtdbGet('messages');
   if (!data || typeof data !== 'object') return [];
   return Object.values(data)
     .filter(Boolean)
     .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
     .slice(0, limit);
+}
+
+function normalizePlateCompact(str) {
+  return String(str || '')
+    .toUpperCase()
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/[ة]/g, 'ه')
+    .replace(/[ى]/g, 'ي')
+    .replace(/[\u064B-\u065F]/g, '')
+    .replace(/[^A-Z0-9\u0621-\u064A]/g, '');
+}
+
+function extractNumbersToken(str) {
+  const m = String(str || '').match(/\d{1,5}/g);
+  return m || [];
+}
+
+function normalizeVinCompact(str) {
+  return String(str || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+/**
+ * Searches orders, vehicles, and raw WhatsApp messages from the last `maxAgeDays` (default 65 days)
+ * matching a vehicle plate number, VIN (chassis number), or text query.
+ */
+export async function searchActiveRequestsInFirebase({
+  plateNumber = '',
+  vinNumber = '',
+  queryText = '',
+  maxAgeDays = 65
+} = {}) {
+  const cutoffMs = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
+  const [ordersData, messagesData, vehiclesData] = await Promise.all([
+    rtdbGet('orders'),
+    rtdbGet('messages'),
+    rtdbGet('vehicles')
+  ]);
+
+  const normPlate = normalizePlateCompact(plateNumber);
+  const plateDigits = normPlate.replace(/[^\d]/g, '');
+  const plateLetters = normPlate.replace(/[\d]/g, '');
+  const normVin = normalizeVinCompact(vinNumber);
+
+  // Extract possible VIN tokens & keywords from free-form queryText
+  const queryVinTokens = (String(queryText || '').toUpperCase().match(/[A-HJ-NPR-Z0-9]{10,17}/g) || []).map(
+    normalizeVinCompact
+  );
+  const queryNormWords = String(queryText || '')
+    .toLowerCase()
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/[ة]/g, 'ه')
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 2 && !['هل', 'في', 'على', 'من', 'الى', 'عن', 'طلب', 'السيارة', 'المركبة', 'هذه', 'هاذي', 'له'].includes(w));
+
+  const scoreItem = (fieldsText, itemVin = '', itemPlate = '') => {
+    const compactAll = normalizePlateCompact(fieldsText);
+    const compactVinAll = normalizeVinCompact(fieldsText);
+    const iPlate = normalizePlateCompact(itemPlate);
+    const iVin = normalizeVinCompact(itemVin);
+
+    let score = 0;
+    if (normVin && normVin.length >= 6) {
+      if (iVin && (iVin.includes(normVin) || normVin.includes(iVin))) score += 100;
+      else if (compactVinAll.includes(normVin)) score += 90;
+    }
+    for (const qv of queryVinTokens) {
+      if (qv.length >= 8 && (iVin.includes(qv) || compactVinAll.includes(qv))) score += 90;
+    }
+
+    if (normPlate && normPlate.length >= 3) {
+      if (iPlate && iPlate === normPlate) score += 100;
+      else if (compactAll.includes(normPlate)) score += 85;
+      else if (plateDigits.length >= 3 && plateLetters.length >= 2) {
+        const hasDigits = compactAll.includes(plateDigits) || extractNumbersToken(fieldsText).includes(plateDigits);
+        const hasLetters = compactAll.includes(plateLetters);
+        if (hasDigits && hasLetters) score += 75;
+      }
+    }
+
+    if (score === 0 && queryNormWords.length > 0 && !normPlate && !normVin) {
+      const lowerField = normalizePlateCompact(fieldsText).toLowerCase();
+      let wordHits = 0;
+      for (const w of queryNormWords) {
+        const nw = normalizePlateCompact(w).toLowerCase();
+        if (nw && lowerField.includes(nw)) wordHits += 1;
+      }
+      if (wordHits > 0) score += wordHits * 15;
+    }
+
+    return score;
+  };
+
+  const matchedOrders = [];
+  if (ordersData && typeof ordersData === 'object') {
+    for (const o of Object.values(ordersData)) {
+      if (!o) continue;
+      const ts = o.createdAt || 0;
+      if (ts && ts < cutoffMs) continue;
+      const blob = [o.plateNumber, o.vinNumber, o.carModel, o.itemsSummary, o.rawMessage, o.customerName, o.branchName]
+        .filter(Boolean)
+        .join(' ');
+      const s = scoreItem(blob, o.vinNumber, o.plateNumber);
+      if (s > 0) matchedOrders.push({ ...o, _score: s, _source: 'order' });
+    }
+  }
+
+  const matchedMessages = [];
+  if (messagesData && typeof messagesData === 'object') {
+    for (const m of Object.values(messagesData)) {
+      if (!m || m.fromMe) continue;
+      const ts = m.timestamp || 0;
+      if (ts && ts < cutoffMs) continue;
+      const blob = [
+        m.text,
+        m.chatName,
+        m.senderName,
+        m.analysis?.plateNumber,
+        m.analysis?.vinNumber,
+        m.analysis?.itemsSummary
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const s = scoreItem(blob, m.analysis?.vinNumber, m.analysis?.plateNumber);
+      if (s > 0) matchedMessages.push({ ...m, _score: s, _source: 'message' });
+    }
+  }
+
+  const matchedVehicles = [];
+  if (vehiclesData && typeof vehiclesData === 'object') {
+    for (const v of Object.values(vehiclesData)) {
+      if (!v) continue;
+      const ts = v.createdAt || 0;
+      if (ts && ts < cutoffMs) continue;
+      const blob = [v.plateNumber, v.vinNumber, v.carModel, v.rawMessage, ...(v.partsChanged || []), v.branchName]
+        .filter(Boolean)
+        .join(' ');
+      const s = scoreItem(blob, v.vinNumber, v.plateNumber);
+      if (s > 0) matchedVehicles.push({ ...v, _score: s, _source: 'vehicle' });
+    }
+  }
+
+  matchedOrders.sort((a, b) => b._score - a._score || (b.createdAt || 0) - (a.createdAt || 0));
+  matchedMessages.sort((a, b) => b._score - a._score || (b.timestamp || 0) - (a.timestamp || 0));
+  matchedVehicles.sort((a, b) => b._score - a._score || (b.createdAt || 0) - (a.createdAt || 0));
+
+  return {
+    orders: matchedOrders.slice(0, 12),
+    messages: matchedMessages.slice(0, 15),
+    vehicles: matchedVehicles.slice(0, 10)
+  };
+}
+
+/**
+ * Formats a concise Arabic lookup summary of prior orders/messages (valid 1-2 months / 65 days)
+ * for a queried vehicle plate or VIN.
+ */
+export async function lookupPriorVehicleRequestSummary({
+  plateNumber = '',
+  vinNumber = '',
+  queryText = '',
+  excludeMsgIds = [],
+  maxAgeDays = 65
+} = {}) {
+  if (!plateNumber && !vinNumber && !queryText) {
+    return { found: false, matches: [], summaryText: '' };
+  }
+
+  const res = await searchActiveRequestsInFirebase({
+    plateNumber,
+    vinNumber,
+    queryText,
+    maxAgeDays
+  });
+
+  const excluded = new Set(excludeMsgIds.filter(Boolean));
+  const candidates = [];
+
+  for (const o of res.orders) {
+    if (excluded.has(o.messageId) || excluded.has(o.id)) continue;
+    candidates.push({
+      ts: o.createdAt || 0,
+      source: 'طلب مسجل',
+      branchName: o.branchName || '',
+      plateNumber: o.plateNumber || '',
+      vinNumber: o.vinNumber || '',
+      text: o.itemsSummary || o.rawMessage || ''
+    });
+  }
+
+  for (const m of res.messages) {
+    if (excluded.has(m.id)) continue;
+    // Skip duplicate messages that are just someone else asking "هل له طلب"
+    if (/هل\s+(له|لها|في|يوجد)\s+طلب/.test(m.text || '')) continue;
+    candidates.push({
+      ts: m.timestamp || 0,
+      source: `رسالة (${m.chatName || m.senderName || 'واتساب'})`,
+      branchName: m.chatName || '',
+      plateNumber: m.analysis?.plateNumber || '',
+      vinNumber: m.analysis?.vinNumber || '',
+      text: m.text || ''
+    });
+  }
+
+  candidates.sort((a, b) => b.ts - a.ts);
+  const top = candidates.slice(0, 3);
+  if (top.length === 0) {
+    return { found: false, matches: [], summaryText: '' };
+  }
+
+  const best = top[0];
+  const daysAgo = best.ts ? Math.max(0, Math.round((Date.now() - best.ts) / 86400000)) : 0;
+  const dateStr = best.ts ? new Date(best.ts).toLocaleDateString('ar-SA') : '';
+  const summaryText = top
+    .map((item) => {
+      const d = item.ts ? Math.max(0, Math.round((Date.now() - item.ts) / 86400000)) : 0;
+      const dt = item.ts ? new Date(item.ts).toLocaleDateString('ar-SA') : '';
+      return `• [${item.source} — ${dt} (منذ ${d} يوم)] ${item.vinNumber ? `هيكل: ${item.vinNumber} | ` : ''}${item.plateNumber ? `لوحة: ${item.plateNumber} | ` : ''}${item.text}`;
+    })
+    .join('\n');
+
+  return {
+    found: true,
+    bestMatch: { ...best, daysAgo, dateStr },
+    matches: top,
+    summaryText
+  };
 }
 
 export async function patchFirebaseNode(path, patch) {

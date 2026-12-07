@@ -176,6 +176,7 @@ export default function WhatsAppMonitorDashboard() {
   // Filters & drafts
   const [orderStatusFilter, setOrderStatusFilter] = useState('الكل');
   const [orderBranchFilter, setOrderBranchFilter] = useState('الكل');
+  const [opsSearch, setOpsSearch] = useState('');
   const [replyDrafts, setReplyDrafts] = useState({});
   const [sendingId, setSendingId] = useState(null);
   const [analyzingMsgId, setAnalyzingMsgId] = useState(null);
@@ -260,7 +261,7 @@ export default function WhatsAppMonitorDashboard() {
           const data = snap.val();
           setOrders(data.orders ? Object.values(data.orders).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)) : []);
           setAlerts(data.alerts ? Object.values(data.alerts).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)) : []);
-          setFbMessages(data.messages ? Object.values(data.messages).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)).slice(0, 80) : []);
+          setFbMessages(data.messages ? Object.values(data.messages).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)).slice(0, 300) : []);
           setVehicles(data.vehicles ? Object.values(data.vehicles).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)) : []);
           setPrivateChat(data.privateChat ? Object.values(data.privateChat).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)) : []);
 
@@ -645,7 +646,7 @@ export default function WhatsAppMonitorDashboard() {
         vehicleBranchFilter === 'الكل' || (v.branchName || v.chatName || 'غير محدد') === vehicleBranchFilter;
       if (!matchBranch) return false;
       if (!q) return true;
-      const hay = [v.plateNumber, v.carModel, v.branchName, v.chatName, ...(v.partsChanged || []), v.rawMessage]
+      const hay = [v.plateNumber, v.vinNumber, v.carModel, v.branchName, v.chatName, ...(v.partsChanged || []), v.rawMessage]
         .filter(Boolean)
         .join(' ')
         .toLowerCase();
@@ -654,12 +655,39 @@ export default function WhatsAppMonitorDashboard() {
   }, [vehicles, vehicleBranchFilter, vehicleSearch]);
 
   const filteredOrders = useMemo(() => {
+    const q = opsSearch.trim().toLowerCase();
     return orders.filter((o) => {
       const matchStatus = orderStatusFilter === 'الكل' || o.status === orderStatusFilter;
       const matchBranch = orderBranchFilter === 'الكل' || (o.branchName || 'غير محدد') === orderBranchFilter;
-      return matchStatus && matchBranch;
+      if (!matchStatus || !matchBranch) return false;
+      if (!q) return true;
+      const hay = [o.plateNumber, o.vinNumber, o.carModel, o.itemsSummary, o.rawMessage, o.customerName, o.branchName]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
     });
-  }, [orders, orderStatusFilter, orderBranchFilter]);
+  }, [orders, orderStatusFilter, orderBranchFilter, opsSearch]);
+
+  const filteredMessages = useMemo(() => {
+    const q = opsSearch.trim().toLowerCase();
+    if (!q) return allMessages;
+    return allMessages.filter((m) => {
+      const hay = [
+        m.text,
+        m.chatName,
+        m.senderName,
+        m.phone,
+        m.analysis?.plateNumber,
+        m.analysis?.vinNumber,
+        m.analysis?.itemsSummary
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [allMessages, opsSearch]);
 
   const branchSummaries = useMemo(() => {
     const names = [...branches];
@@ -1335,9 +1363,16 @@ export default function WhatsAppMonitorDashboard() {
                           <tr key={v.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition">
                             <td className="py-3.5 px-4">
                               <p className="font-bold text-slate-900 dark:text-white">{v.carModel || 'سيارة'}</p>
-                              <span className="inline-block mt-0.5 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold text-[11px]">
-                                {v.plateNumber || 'بدون لوحة'}
-                              </span>
+                              <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                                <span className="inline-block px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold text-[11px]">
+                                  {v.plateNumber || 'بدون لوحة'}
+                                </span>
+                                {v.vinNumber && (
+                                  <span className="inline-block px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-mono text-[10px]">
+                                    {v.vinNumber}
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td className="py-3.5 px-4 font-medium text-slate-700 dark:text-slate-300">
                               {v.branchName || v.chatName || 'غير محدد'}
@@ -1555,17 +1590,29 @@ export default function WhatsAppMonitorDashboard() {
                       </button>
                     ))}
                   </div>
-                  <select
-                    value={orderBranchFilter}
-                    onChange={(e) => setOrderBranchFilter(e.target.value)}
-                    className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs font-bold outline-none"
-                  >
-                    <option value="الكل">كل الفروع</option>
-                    {branches.map((b) => (
-                      <option key={b} value={b}>{b}</option>
-                    ))}
-                    <option value="غير محدد">غير محدد</option>
-                  </select>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-2.5" />
+                      <input
+                        type="text"
+                        placeholder="بحث بالهيكل أو اللوحة أو الطلب..."
+                        value={opsSearch}
+                        onChange={(e) => setOpsSearch(e.target.value)}
+                        className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg pr-8 pl-3 py-1.5 text-xs outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                    <select
+                      value={orderBranchFilter}
+                      onChange={(e) => setOrderBranchFilter(e.target.value)}
+                      className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs font-bold outline-none"
+                    >
+                      <option value="الكل">كل الفروع</option>
+                      {branches.map((b) => (
+                        <option key={b} value={b}>{b}</option>
+                      ))}
+                      <option value="غير محدد">غير محدد</option>
+                    </select>
+                  </div>
                 </div>
 
                 {filteredOrders.length === 0 ? (
@@ -1613,7 +1660,21 @@ export default function WhatsAppMonitorDashboard() {
                           </div>
                         </div>
 
-                        <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-1">
+                        <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-1.5">
+                          {(ord.plateNumber || ord.vinNumber) && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {ord.plateNumber && (
+                                <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-800 dark:text-slate-100">
+                                  لوحة: {ord.plateNumber}
+                                </span>
+                              )}
+                              {ord.vinNumber && (
+                                <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-mono text-[10px]">
+                                  هيكل: {ord.vinNumber}
+                                </span>
+                              )}
+                            </div>
+                          )}
                           <p className="text-xs font-bold text-slate-900 dark:text-white">{ord.itemsSummary}</p>
                           {ord.rawMessage && (
                             <p className="text-[11px] text-slate-500 dark:text-slate-400">&quot;{ord.rawMessage}&quot;</p>
@@ -1650,14 +1711,24 @@ export default function WhatsAppMonitorDashboard() {
             )}
 
             {opsSubTab === 'messages' && (
-              <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2.5 shadow-sm">
-                {allMessages.length === 0 ? (
+              <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3 shadow-sm">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute right-3 top-2.5" />
+                  <input
+                    type="text"
+                    placeholder="ابحث في رسائل واتساب برقم اللوحة، رقم الهيكل، اسم القروب، أو أي كلمة..."
+                    value={opsSearch}
+                    onChange={(e) => setOpsSearch(e.target.value)}
+                    className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl pr-9 pl-3 py-2 text-xs outline-none focus:border-emerald-500"
+                  />
+                </div>
+                {filteredMessages.length === 0 ? (
                   <div className="py-10 text-center text-slate-400 text-xs">
                     <Inbox className="w-8 h-8 mx-auto mb-2 text-slate-300 dark:text-slate-600" />
-                    لا توجد رسائل واردة بعد.
+                    لا توجد رسائل مطابقة للبحث.
                   </div>
                 ) : (
-                  allMessages.map((m) => (
+                  filteredMessages.map((m) => (
                     <div
                       key={m.id}
                       className={`p-3 rounded-xl border text-xs space-y-1.5 ${

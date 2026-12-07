@@ -11,6 +11,7 @@ import {
   getRecentPrivateChatFromFirebase,
   pushPrivateChatMessageToFirebase,
   clearPrivateChatFromFirebase,
+  searchActiveRequestsInFirebase,
   patchFirebaseNode
 } from '../../../lib/firebaseServer';
 
@@ -50,13 +51,15 @@ export async function POST(request) {
       recentOrders,
       recentAlerts,
       recentMessages,
+      matchedHistory,
       chatHistory
     ] = await Promise.all([
       getRulesContextFromFirebase(),
-      getRecentVehicleRecordsFromFirebase(20),
-      getRecentOrdersFromFirebase(15),
-      getRecentAlertsFromFirebase(15),
-      getRecentMessagesFromFirebase(15),
+      getRecentVehicleRecordsFromFirebase(30),
+      getRecentOrdersFromFirebase(40),
+      getRecentAlertsFromFirebase(20),
+      getRecentMessagesFromFirebase(50),
+      searchActiveRequestsInFirebase({ queryText: message, maxAgeDays: 65 }),
       getRecentPrivateChatFromFirebase(20),
       pushPrivateChatMessageToFirebase(userRecord)
     ]);
@@ -68,6 +71,7 @@ export async function POST(request) {
       recentOrders,
       recentAlerts,
       recentMessages,
+      matchedHistory,
       chatHistory,
       apiKey
     });
