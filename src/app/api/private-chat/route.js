@@ -143,8 +143,11 @@ export async function POST(request) {
 
         if (manager && manager.status === 'connected' && typeof manager.sendMessage === 'function') {
           try {
-            await manager.sendMessage(jid, text);
-            appliedChanges.push(`إرسال واتساب إلى ${targetLabel}: "${text}"`);
+            const sentRec = await manager.sendMessage(jid, text, {
+              messageId: act.messageId || '',
+              mentionPhones: Array.isArray(act.mentionPhones) ? act.mentionPhones : []
+            });
+            appliedChanges.push(`إرسال واتساب إلى ${targetLabel}: "${sentRec.text || text}"`);
 
             // Mark matching open alerts & orders as replied/resolved
             for (const o of recentOrders) {

@@ -154,10 +154,11 @@ ${rulesBlock}
    - سجل السيارات السابق (هل العداد الحالي أقل من السابق؟ هل نفس القطعة تغيرت قبل أيام قليلة؟ هل اللوحة أو الشركة متضاربة؟ هل توجد صورة ناقصة أو غير واضحة؟ هل هناك أي شيء غريب أو مريب في النص أو الصور؟).
 3. حدد الشركة/الفرع/القروب المعني: اعتمد اسم القروب (${chatName || 'غير محدد'}) أو الشركة الظاهرة في الاستمارة/النص، وطابقه مع قائمة الفروع إن ناسبت: ${JSON.stringify(branchList)}.
 4. إذا لاحظت أي خطأ، نقص صورة، قراءة شاذة، تناقض، أو شيء غريب يستحق تنبيه صاحب العمل في "الدردشة الخاصة"، فعّل \`hasObservationOrAnomaly: true\` واكتب رسالة تنبيه واضحة ومباشرة له بصيغة المساعد الشخصي (\`observationMessage\`).
-5. **الرد التلقائي على المرسل في واتساب (\`shouldAutoReplyOnWhatsApp\`):**
+5. **الرد التلقائي على المرسل أو المنشن في واتساب (\`shouldAutoReplyOnWhatsApp\` و \`mentionPhones\`):**
    - افحص قواعد صاحب العمل الفعّالة في الأعلى بدقة:
-   - إذا كانت قواعده تقضي بإرسال تنبيه/رد تلقائي للمرسل عند وجود نقص في الصور الثلاث (الاستمارة، العداد الكلي، القطعة) أو عدم وضوح رقم اللوحة أو مخالفة عداد الرحلات (Trip) بدلاً من الكلي، فاجعل \`shouldAutoReplyOnWhatsApp: true\` **فقط عندما يوجد هذا النقص أو عدم الوضوح**، واكتب في \`suggestedReply\` رسالة مهذبة ومختصرة ومباشرة للمرسل تطلب منه استكمال الناقص أو توضيحه (مثال: "يرجى إرفاق صورة الاستمارة الواضحة لإكمال توثيق السيارة لوحة ...").
-   - أما إذا كانت المعاملة مكتملة ولا يوجد نقص (أو إذا منعت القواعد الرد التلقائي)، فاجعل \`shouldAutoReplyOnWhatsApp: false\` حتى لا يُرسل أي رد للمرسل.
+   - **أولاً (الاستفسار عن طلب سيارة ومنشن المسؤول):** إذا كانت الرسالة استفساراً عن وجود طلب سيارة (مثل "هل في طلب للسيارة هذي؟" أو إرسال صورة لوحة للسؤال عن طلب) وكانت القواعد تحدد مسؤولاً للمنشن (مثل \`0539893200\`)، فاجعل \`shouldAutoReplyOnWhatsApp: true\` وضع رقم المسؤول في \`mentionPhones: ["0539893200"]\` واكتب في \`suggestedReply\` منشن المسؤول بصيغة \`@966539893200\` مع السؤال (مثال: \`@966539893200 هل له طلب؟ (اللوحة: ...)\`).
+   - **ثانياً (نقص الصور أو عدم وضوح اللوحة أو مخالفة العداد):** إذا كانت قواعده تقضي بإرسال تنبيه تلقائي للمرسل عند وجود نقص في الصور الثلاث (الاستمارة، العداد الكلي، القطعة) أو عدم وضوح رقم اللوحة أو استخدام عداد الرحلات (Trip) أو اختلاف اللوحة بين النص والاستمارة، فاجعل \`shouldAutoReplyOnWhatsApp: true\` **فقط عندما يوجد هذا النقص أو الخلل**، واكتب في \`suggestedReply\` رسالة مهذبة ومختصرة ومباشرة للمرسل (وسيتم ربطها تلقائياً برد مقتبس على نفس رسالته وصوره).
+   - **ثالثاً:** إذا كانت المعاملة مكتملة وسليمة تماماً ولا تستدعي استفساراً، اجعل \`shouldAutoReplyOnWhatsApp: false\`.
 
 أرجع JSON فقط بهذا الشكل الدقيق بدون أي نص إضافي:
 {
@@ -166,7 +167,7 @@ ${rulesBlock}
   "intent": "صيانة سيارة" | "طلب جديد" | "متابعة طلب" | "متابعة فرع" | "شكوى" | "استفسار" | "محادثة عادية",
   "urgency": "عاجل" | "متوسط" | "عادي",
   "branchName": "اسم الشركة أو القروب أو الفرع",
-  "plateNumber": "رقم اللوحة المستخرج من الاستمارة أو النص، أو فارغ",
+  "plateNumber": "رقم اللوحة المستخرج (تُكتب الأحرف عربية والأرقام إنجليزية إن نصت القواعد)، أو فارغ",
   "carModel": "نوع وموديل السيارة أو فارغ",
   "odometerKm": رقم صحيح للعداد أو null إذا لم يُقرأ,
   "partsChanged": ["قطعة 1", "قطعة 2"],
@@ -180,6 +181,7 @@ ${rulesBlock}
   "observationSeverity": "critical" | "warning" | "info",
   "observationMessage": "رسالة موجهة لصاحب العمل في الدردشة الخاصة تشرح الملاحظة أو الخطأ أو الشيء الغريب بوضوح، أو فارغ إذا كل شيء سليم 100%",
   "shouldAutoReplyOnWhatsApp": true أو false,
+  "mentionPhones": ["أرقام الهواتف المطلوب عمل منشن @ لها في القروب إن وجدت، وإلا مصفوفة فارغة"],
   "needsAlert": true أو false,
   "alertTitle": "عنوان قصير للتنبيه أو فارغ",
   "alertReason": "سبب التنبيه باختصار",
@@ -233,6 +235,7 @@ ${recentVehiclesBlock}
         (p.observationMessage || '').trim() ||
         (missingItems.length > 0 ? `نقص في المرفقات: ${missingItems.join('، ')}` : p.alertReason || ''),
       shouldAutoReplyOnWhatsApp: Boolean(p.shouldAutoReplyOnWhatsApp),
+      mentionPhones: Array.isArray(p.mentionPhones) ? p.mentionPhones.filter(Boolean).map(String) : [],
       needsAlert: hasObservation,
       alertTitle: p.alertTitle || (p.plateNumber ? `متابعة سيارة ${p.plateNumber}` : `متابعة ${chatName || senderName}`),
       alertReason: p.alertReason || p.observationMessage || '',
@@ -290,7 +293,7 @@ export async function chatWithGeminiMonitor({
         .slice(0, 15)
         .map(
           (o) =>
-            `- [chatJid: ${o.chatJid}] العميل: ${o.customerName || o.phone} | الفرع: ${o.branchName || 'غير محدد'} | الحالة: ${o.status} | الاستعجال: ${o.urgency} | الملخص: ${o.itemsSummary || o.rawMessage} | تم الرد: ${o.replied ? 'نعم' : 'لا'}`
+            `- [chatJid: ${o.chatJid} | msgId: ${o.messageId || ''}] العميل: ${o.customerName || o.phone} | الفرع: ${o.branchName || 'غير محدد'} | الحالة: ${o.status} | الاستعجال: ${o.urgency} | الملخص: ${o.itemsSummary || o.rawMessage} | تم الرد: ${o.replied ? 'نعم' : 'لا'}`
         )
         .join('\n')
     : 'لا توجد طلبات مسجلة حتى الآن.';
@@ -300,7 +303,7 @@ export async function chatWithGeminiMonitor({
         .slice(0, 15)
         .map(
           (a) =>
-            `- [chatJid: ${a.chatJid}] (${a.urgency || 'متوسط'}) ${a.title}: ${a.reason} | المرسل: ${a.senderName || a.phone} | مغلق: ${a.resolved ? 'نعم' : 'لا'}`
+            `- [chatJid: ${a.chatJid} | msgId: ${a.messageId || ''}] (${a.urgency || 'متوسط'}) ${a.title}: ${a.reason} | المرسل: ${a.senderName || a.phone} | مغلق: ${a.resolved ? 'نعم' : 'لا'}`
         )
         .join('\n')
     : 'لا توجد تنبيهات مسجلة.';
@@ -310,7 +313,7 @@ export async function chatWithGeminiMonitor({
         .slice(0, 15)
         .map(
           (m) =>
-            `- [chatJid: ${m.chatJid}] ${m.fromMe ? 'نحن (صادر)' : `${m.chatName || m.senderName} (${m.phone || ''})`}: "${m.text}"`
+            `- [chatJid: ${m.chatJid} | msgId: ${m.id}] ${m.fromMe ? 'نحن (صادر)' : `${m.chatName || m.senderName} (${m.phone || ''})`}: "${m.text}"`
         )
         .join('\n')
     : 'لا توجد رسائل واتساب واردة بعد.';
@@ -359,7 +362,9 @@ ${vehiclesSummary}
   "whatsappActions": [
     {
       "chatJid": "معرف chatJid الدقيق من السجلات أعلاه",
+      "messageId": "معرف msgId المستهدف للرد بالاقتباس على نفس الرسالة أو فارغ",
       "recipientName": "اسم الشخص أو القروب",
+      "mentionPhones": ["أرقام الهواتف المطلوب عمل منشن @ حقيقي لها إن وجدت"],
       "text": "نص الرسالة المهذبة الجاهزة للإرسال عبر واتساب كما أمر صاحب العمل"
     }
   ],

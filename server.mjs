@@ -44,6 +44,55 @@ function extractTextFromMessage(msg) {
   ).trim();
 }
 
+function normalizePhoneDigits(raw) {
+  const digits = String(raw || '').replace(/[^\d]/g, '');
+  if (!digits) return '';
+  if (digits.length === 10 && digits.startsWith('05')) return `966${digits.slice(1)}`;
+  if (digits.length === 9 && digits.startsWith('5')) return `966${digits}`;
+  return digits;
+}
+
+function prepareWhatsAppMentions(text, explicitPhones = [], groupParticipants = []) {
+  let finalText = String(text || '');
+  const mentionMap = new Map(); // normalizedDigits -> resolvedJid
+
+  const resolveJidForDigits = (normDigits) => {
+    if (!normDigits) return null;
+    if (Array.isArray(groupParticipants) && groupParticipants.length > 0) {
+      const matched = groupParticipants.find((p) => {
+        const pidDigits = normalizePhoneDigits(String(p?.id || '').split('@')[0].split(':')[0]);
+        const pPhoneDigits = normalizePhoneDigits(String(p?.phoneNumber || '').split('@')[0].split(':')[0]);
+        return pidDigits === normDigits || pPhoneDigits === normDigits;
+      });
+      if (matched?.id) return matched.id;
+    }
+    return `${normDigits}@s.whatsapp.net`;
+  };
+
+  // Normalize any @05... or @+966... inside text to @966... and register mention
+  finalText = finalText.replace(/@(\+?[\d]{9,15})/g, (_full, numPart) => {
+    const norm = normalizePhoneDigits(numPart);
+    if (!norm) return _full;
+    mentionMap.set(norm, resolveJidForDigits(norm));
+    return `@${norm}`;
+  });
+
+  // Also include explicitPhones from Gemini / rules
+  for (const p of Array.isArray(explicitPhones) ? explicitPhones : []) {
+    const norm = normalizePhoneDigits(p);
+    if (!norm) continue;
+    mentionMap.set(norm, resolveJidForDigits(norm));
+    if (!finalText.includes(`@${norm}`)) {
+      finalText = `@${norm} ${finalText}`.trim();
+    }
+  }
+
+  return {
+    finalText,
+    mentions: Array.from(mentionMap.values()).filter(Boolean)
+  };
+}
+
 function createWhatsAppManager() {
   const manager = {
     status: 'disconnected', // 'disconnected' | 'connecting' | 'qr' | 'connected'
@@ -56,6 +105,9 @@ function createWhatsAppManager() {
     messages: [],
     logs: [],
     groupNames: new Map(),
+    groupParticipants: new Map(),
+    rawMsgsById: new Map(),
+    typingUntil: new Map(),
     pendingBatches: new Map(),
 
     addLog(text) {
@@ -116,6 +168,16 @@ function createWhatsAppManager() {
         this.sock = sock;
 
         sock.ev.on('creds.update', saveCreds);
+
+        sock.ev.on('presence.update', ({ id: pChatJid, presences }) => {
+          if (!pChatJid || !presences) return;
+          for (const [participantJid, info] of Object.entries(presences)) {
+            if (info?.lastKnownPresence === 'composing') {
+              const pDigits = participantJid.split('@')[0].split(':')[0];
+              this.typingUntil.set(`${pChatJid}::${pDigits}`, Date.now() + 18000);
+            }
+          }
+        });
 
         sock.ev.on('connection.update', async (update) => {
           const { connection, lastDisconnect, qr } = update;
@@ -202,8 +264,18 @@ function createWhatsAppManager() {
                     chatName = meta.subject;
                     this.groupNames.set(chatJid, meta.subject);
                   }
+                  if (Array.isArray(meta?.participants)) {
+                    this.groupParticipants.set(chatJid, meta.participants);
+                  }
                 } catch {}
               }
+            }
+
+            // Store raw Baileys message for exact quote-reply later
+            this.rawMsgsById.set(msgId, msg);
+            if (this.rawMsgsById.size > 250) {
+              const firstKey = this.rawMsgsById.keys().next().value;
+              if (firstKey) this.rawMsgsById.delete(firstKey);
             }
 
             let imageData = null;
@@ -238,11 +310,14 @@ function createWhatsAppManager() {
             this.messages = [record, ...this.messages].slice(0, 150);
             pushMessageToFirebase(record);
 
-            // Batch consecutive photos + text from the same sender/chat (1.2s for text, 3.5s for photos)
+            // Batch consecutive photos + text from the same sender/chat & respect typing presence
             const isFreshAppend = type === 'append' && ts >= (this.startedAt - 15000);
             if (!fromMe && (type === 'notify' || isFreshAppend)) {
               const cfg = readAppConfig();
               if (cfg.autoAnalyze) {
+                if (typeof sock.presenceSubscribe === 'function') {
+                  sock.presenceSubscribe(chatJid).catch(() => {});
+                }
                 const batchKey = `${chatJid}::${phone}`;
                 const existingBatch = this.pendingBatches.get(batchKey);
                 if (existingBatch?.timer) {
@@ -258,18 +333,36 @@ function createWhatsAppManager() {
                   texts: [],
                   images: [],
                   msgIds: [],
+                  rawMsgs: [],
+                  primaryRawMsg: null,
+                  typingExtensions: 0,
                   timer: null
                 };
 
                 if (text) batch.texts.push(text);
                 if (imageData && batch.images.length < 6) batch.images.push(imageData);
                 batch.msgIds.push(msgId);
+                batch.rawMsgs.push(msg);
+                // Prefer quoting an image message if present, else latest message in batch
+                if (hasImage && !batch.primaryRawMsg) {
+                  batch.primaryRawMsg = msg;
+                } else if (!batch.primaryRawMsg || !batch.primaryRawMsg.message?.imageMessage) {
+                  batch.primaryRawMsg = msg;
+                }
 
-                const waitMs = batch.images.length > 0 ? 3500 : 1200;
+                const waitMs = batch.images.length > 0 ? 4500 : 1500;
 
-                batch.timer = setTimeout(async () => {
-                  this.pendingBatches.delete(batchKey);
-                  try {
+                const scheduleFlush = (delayMs) => {
+                  batch.timer = setTimeout(async () => {
+                    const typingExp = this.typingUntil.get(batchKey) || 0;
+                    if (typingExp > Date.now() && batch.typingExtensions < 5) {
+                      batch.typingExtensions += 1;
+                      this.addLog(`المرسل (${batch.senderName}) ما زال يكتب — انتظار استكمال الرسالة...`);
+                      scheduleFlush(8000);
+                      return;
+                    }
+                    this.pendingBatches.delete(batchKey);
+                    try {
                     const freshCfg = readAppConfig();
                     const [fbBranches, rulesContext, vehicleHistory] = await Promise.all([
                       getBranchesFromFirebase(),
@@ -337,10 +430,13 @@ function createWhatsAppManager() {
                       this.status === 'connected'
                     ) {
                       try {
-                        await this.sendMessage(batch.chatJid, analysis.suggestedReply);
+                        const sentRec = await this.sendMessage(batch.chatJid, analysis.suggestedReply, {
+                          quotedMsg: batch.primaryRawMsg || batch.rawMsgs[batch.rawMsgs.length - 1],
+                          mentionPhones: analysis.mentionPhones || []
+                        });
                         autoRepliedOnWhatsApp = true;
-                        autoReplySentText = analysis.suggestedReply;
-                        this.addLog(`تم تنبيه المرسل تلقائياً على واتساب (${batch.chatName})`);
+                        autoReplySentText = sentRec.text || analysis.suggestedReply;
+                        this.addLog(`تم تنبيه المرسل بالرد المقتبس على واتساب (${batch.chatName})`);
                       } catch (autoErr) {
                         this.addLog(`تعذر إرسال التنبيه التلقائي على واتساب: ${autoErr.message}`);
                       }
@@ -413,10 +509,13 @@ function createWhatsAppManager() {
                         ? `ملاحظة في الدردشة الخاصة: ${analysis.alertTitle || batch.chatName}`
                         : `تم إبلاغك في الدردشة الخاصة برسالة من ${batch.chatName}`
                     );
-                  } catch (batchErr) {
-                    this.addLog(`خطأ أثناء تحليل دفعة ${batch.chatName}: ${batchErr.message}`);
-                  }
-                }, waitMs);
+                    } catch (batchErr) {
+                      this.addLog(`خطأ أثناء تحليل دفعة ${batch.chatName}: ${batchErr.message}`);
+                    }
+                  }, delayMs);
+                };
+
+                scheduleFlush(waitMs);
 
                 this.pendingBatches.set(batchKey, batch);
               }
@@ -450,19 +549,51 @@ function createWhatsAppManager() {
       return this.getPublicState();
     },
 
-    async sendMessage(jid, text) {
+    async sendMessage(jid, text, options = {}) {
       if (!this.sock || this.status !== 'connected') {
         throw new Error('الواتساب غير متصل حالياً. يرجى ربط الحساب أولاً.');
       }
-      const targetJid = jid.includes('@') ? jid : `${jid.replace(/[^\d]/g, '')}@s.whatsapp.net`;
-      await this.sock.sendMessage(targetJid, { text });
+      const targetJid = jid.includes('@') ? jid : `${normalizePhoneDigits(jid)}@s.whatsapp.net`;
+
+      let participants = this.groupParticipants.get(targetJid) || [];
+      if (targetJid.endsWith('@g.us') && participants.length === 0) {
+        try {
+          const meta = await this.sock.groupMetadata(targetJid);
+          if (Array.isArray(meta?.participants)) {
+            participants = meta.participants;
+            this.groupParticipants.set(targetJid, participants);
+          }
+        } catch {}
+      }
+
+      const { finalText, mentions } = prepareWhatsAppMentions(
+        text,
+        options.mentionPhones || [],
+        participants
+      );
+
+      const quotedMsg =
+        options.quotedMsg || (options.messageId ? this.rawMsgsById.get(options.messageId) : undefined);
+
+      const msgPayload = { text: finalText };
+      if (mentions.length > 0) {
+        msgPayload.mentions = mentions;
+      }
+
+      await this.sock.sendMessage(
+        targetJid,
+        msgPayload,
+        quotedMsg ? { quoted: quotedMsg } : undefined
+      );
 
       const sentRecord = {
         id: `sent_${Date.now()}`,
         chatJid: targetJid,
         senderName: 'أنا',
         phone: targetJid.split('@')[0],
-        text,
+        text: finalText,
+        mentions,
+        quotedMessageId: quotedMsg?.key?.id || null,
         timestamp: Date.now(),
         fromMe: true,
         isGroup: targetJid.endsWith('@g.us'),
@@ -470,7 +601,7 @@ function createWhatsAppManager() {
       };
       this.messages = [sentRecord, ...this.messages].slice(0, 150);
       pushMessageToFirebase(sentRecord);
-      this.addLog(`تم إرسال رد إلى ${sentRecord.phone}`);
+      this.addLog(`تم إرسال رد إلى ${sentRecord.phone}${mentions.length ? ' (مع منشن)' : ''}`);
       return sentRecord;
     }
   };
