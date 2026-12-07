@@ -126,6 +126,117 @@ function fileToResizedBase64(file) {
   });
 }
 
+function renderInlineBold(text) {
+  const parts = String(text || '').split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={i} className="font-extrabold text-slate-900 dark:text-white">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <span key={i}>{part}</span>;
+  });
+}
+
+function FormattedChatContent({ text }) {
+  const lines = String(text || '').split('\n');
+  const blocks = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i].trim();
+    // Detect Markdown Table block
+    if (line.startsWith('|') && line.endsWith('|')) {
+      const tableLines = [];
+      while (i < lines.length && lines[i].trim().startsWith('|')) {
+        tableLines.push(lines[i].trim());
+        i += 1;
+      }
+      const rows = tableLines
+        .filter((l) => !/^\|[\s\-:|]+\|$/.test(l))
+        .map((l) =>
+          l
+            .slice(1, l.endsWith('|') ? -1 : undefined)
+            .split('|')
+            .map((cell) => cell.trim())
+        );
+      if (rows.length > 0) {
+        blocks.push({ type: 'table', headers: rows[0], rows: rows.slice(1) });
+      }
+      continue;
+    }
+
+    // Collect regular paragraph / list lines
+    const textLines = [];
+    while (i < lines.length && !lines[i].trim().startsWith('|')) {
+      textLines.push(lines[i]);
+      i += 1;
+    }
+    const joined = textLines.join('\n').trim();
+    if (joined) {
+      blocks.push({ type: 'text', content: joined });
+    }
+  }
+
+  return (
+    <div className="space-y-2.5 text-[13.5px] leading-relaxed text-slate-800 dark:text-slate-100">
+      {blocks.map((blk, idx) => {
+        if (blk.type === 'table') {
+          return (
+            <div
+              key={idx}
+              className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/70"
+            >
+              <table className="w-full text-right text-xs">
+                <thead className="bg-slate-100 dark:bg-slate-800/90 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
+                  <tr>
+                    {blk.headers.map((h, hi) => (
+                      <th key={hi} className="py-2 px-3 font-extrabold whitespace-nowrap">
+                        {renderInlineBold(h)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800">
+                  {blk.rows.map((row, ri) => (
+                    <tr key={ri} className="hover:bg-white/70 dark:hover:bg-slate-800/40">
+                      {row.map((cell, ci) => (
+                        <td key={ci} className="py-2 px-3 text-slate-700 dark:text-slate-200">
+                          {renderInlineBold(cell)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+
+        return (
+          <div key={idx} className="space-y-1 whitespace-pre-line">
+            {blk.content.split('\n').map((ln, li) => {
+              const trimmed = ln.trim();
+              if (!trimmed) return <div key={li} className="h-1" />;
+              if (trimmed.startsWith('- ') || trimmed.startsWith('• ')) {
+                return (
+                  <div key={li} className="flex items-start gap-2 pr-1">
+                    <span className="text-emerald-600 dark:text-emerald-400 font-bold mt-0.5">•</span>
+                    <span>{renderInlineBold(trimmed.slice(2))}</span>
+                  </div>
+                );
+              }
+              return <p key={li}>{renderInlineBold(ln)}</p>;
+            })}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function WhatsAppMonitorDashboard() {
   const [activeTab, setActiveTab] = useState('chat'); // 'chat' | 'vehicles' | 'operations' | 'branches' | 'setup'
   const [opsSubTab, setOpsSubTab] = useState('alerts'); // 'alerts' | 'orders' | 'messages'
@@ -1093,9 +1204,7 @@ export default function WhatsAppMonitorDashboard() {
                               {m.title && (
                                 <p className="text-[13.5px] font-extrabold text-slate-900 dark:text-white">{m.title}</p>
                               )}
-                              <p className="text-[13px] text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
-                                {m.text}
-                              </p>
+                              <FormattedChatContent text={m.text} />
 
                               {Array.isArray(m.missingItems) && m.missingItems.length > 0 && (
                                 <div className="flex flex-wrap gap-1.5">
@@ -1153,9 +1262,7 @@ export default function WhatsAppMonitorDashboard() {
                               </span>
                               <span>{formatTime(m.createdAt)}</span>
                             </div>
-                            <p className="text-[13.5px] text-slate-800 dark:text-slate-100 whitespace-pre-line leading-relaxed">
-                              {m.text}
-                            </p>
+                            <FormattedChatContent text={m.text} />
                             {Array.isArray(m.appliedChanges) && m.appliedChanges.length > 0 && (
                               <div className="flex flex-wrap gap-1.5 pt-1">
                                 {m.appliedChanges.map((ch, idx) => (
