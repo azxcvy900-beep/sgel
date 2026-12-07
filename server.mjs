@@ -53,6 +53,40 @@ function normalizePhoneDigits(raw) {
   return digits;
 }
 
+function isShortAckOnly(text) {
+  const clean = String(text || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/[!?.،,\s]+/g, ' ')
+    .trim();
+  if (!clean) return false;
+  const ackSet = new Set([
+    'ابشر',
+    'حاضر',
+    'تم',
+    'تمام',
+    'اوك',
+    'اوكي',
+    'ok',
+    'okay',
+    'طيب',
+    'ماشي',
+    'زين',
+    'ان شاء الله',
+    'باذن الله',
+    'شكرا',
+    'شكراً',
+    'يعطيك العافيه',
+    'يعطيك العافية',
+    'تسلم',
+    '👍',
+    '👌',
+    '✅'
+  ]);
+  return ackSet.has(clean);
+}
+
 function prepareWhatsAppMentions(text, explicitPhones = [], groupParticipants = []) {
   let finalText = String(text || '');
   const mentionMap = new Map(); // normalizedDigits -> resolvedJid
@@ -110,6 +144,8 @@ function createWhatsAppManager() {
     rawMsgsById: new Map(),
     typingUntil: new Map(),
     pendingBatches: new Map(),
+    incompleteCases: new Map(),
+    botSentIds: new Set(),
 
     addLog(text) {
       const entry = { time: new Date().toLocaleTimeString('ar-SA'), text };
@@ -366,6 +402,10 @@ function createWhatsAppManager() {
             if (!fromMe && (type === 'notify' || isFreshAppend)) {
               const cfg = readAppConfig();
               if (cfg.autoAnalyze) {
+                if (!hasImage && isShortAckOnly(text)) {
+                  this.addLog(`تم تجاهل رد تأكيد مختصر من ${senderName}: "${text}"`);
+                  continue;
+                }
                 if (typeof sock.presenceSubscribe === 'function') {
                   sock.presenceSubscribe(chatJid).catch(() => {});
                 }
@@ -375,17 +415,40 @@ function createWhatsAppManager() {
                   clearTimeout(existingBatch.timer);
                 }
 
+                const quotedStanzaId =
+                  msg?.message?.extendedTextMessage?.contextInfo?.stanzaId ||
+                  msg?.message?.imageMessage?.contextInfo?.stanzaId ||
+                  '';
+
+                // Check if this completes a recent incomplete vehicle transaction (within 25 mins)
+                let seedIncomplete = null;
+                if (!existingBatch) {
+                  const prevCase = this.incompleteCases.get(batchKey);
+                  if (prevCase && Date.now() - prevCase.updatedAt < 25 * 60 * 1000) {
+                    const isExplicitReplyToBot = quotedStanzaId && this.botSentIds.has(quotedStanzaId);
+                    const prevDigits = String(prevCase.plateNumber || '').replace(/[^\d]/g, '');
+                    const hasSamePlateDigits = prevDigits.length >= 3 && text.includes(prevDigits);
+                    const fillsMissingText = !hasImage && prevCase.images?.length > 0 && prevCase.texts?.length === 0;
+                    const addsMorePhotos = hasImage && (prevCase.images?.length || 0) < 6;
+                    if (isExplicitReplyToBot || hasSamePlateDigits || fillsMissingText || addsMorePhotos) {
+                      seedIncomplete = prevCase;
+                    }
+                  }
+                }
+
                 const batch = existingBatch || {
                   chatJid,
                   chatName,
                   isGroup,
                   senderName,
                   phone,
-                  texts: [],
-                  images: [],
+                  texts: seedIncomplete ? [...(seedIncomplete.texts || [])] : [],
+                  images: seedIncomplete ? [...(seedIncomplete.images || [])] : [],
                   msgIds: [],
                   rawMsgs: [],
-                  primaryRawMsg: null,
+                  primaryRawMsg: seedIncomplete?.primaryRawMsg || null,
+                  resumeVehicleId: seedIncomplete?.vehicleId || null,
+                  wasResumed: Boolean(seedIncomplete),
                   typingExtensions: 0,
                   timer: null
                 };
@@ -394,14 +457,20 @@ function createWhatsAppManager() {
                 if (imageData && batch.images.length < 6) batch.images.push(imageData);
                 batch.msgIds.push(msgId);
                 batch.rawMsgs.push(msg);
-                // Prefer quoting an image message if present, else latest message in batch
-                if (hasImage && !batch.primaryRawMsg) {
+                // Prefer quoting the newest image message if present, else latest message
+                if (hasImage && (!batch.primaryRawMsg || !batch.primaryRawMsg.message?.imageMessage)) {
                   batch.primaryRawMsg = msg;
-                } else if (!batch.primaryRawMsg || !batch.primaryRawMsg.message?.imageMessage) {
+                } else if (!batch.primaryRawMsg) {
                   batch.primaryRawMsg = msg;
                 }
 
-                const waitMs = batch.images.length > 0 ? 4500 : 1500;
+                // Wait 18s if photos arrived without caption yet so technician isn't interrupted while typing
+                const waitMs =
+                  batch.images.length > 0 && batch.texts.length === 0
+                    ? 18000
+                    : batch.images.length > 0
+                    ? 6000
+                    : 2500;
 
                 const scheduleFlush = (delayMs) => {
                   batch.timer = setTimeout(async () => {
@@ -479,9 +548,11 @@ function createWhatsAppManager() {
                     if (updatedRec) pushMessageToFirebase(updatedRec);
 
                     const now = Date.now();
+                    let savedVehicleId = batch.resumeVehicleId || null;
                     if (analysis.isVehicleMaintenance || batch.images.length > 0 || analysis.plateNumber || analysis.vinNumber) {
+                      savedVehicleId = savedVehicleId || `veh_${now}_${Math.random().toString(36).slice(2, 5)}`;
                       await pushVehicleRecordToFirebase({
-                        id: `veh_${now}_${Math.random().toString(36).slice(2, 5)}`,
+                        id: savedVehicleId,
                         messageId: primaryId,
                         chatJid: batch.chatJid,
                         chatName: batch.chatName,
@@ -502,6 +573,26 @@ function createWhatsAppManager() {
                         engine: analysis.engine || '',
                         createdAt: now
                       });
+                    }
+
+                    // Remember incomplete car transactions for 25 minutes so follow-up photos/text auto-merge
+                    const stillIncomplete =
+                      (batch.images.length > 0 || analysis.isVehicleMaintenance) &&
+                      !analysis.isOrderLookup &&
+                      ((analysis.missingItems && analysis.missingItems.length > 0) || !combinedText);
+
+                    if (stillIncomplete) {
+                      this.incompleteCases.set(batchKey, {
+                        updatedAt: now,
+                        vehicleId: savedVehicleId,
+                        images: batch.images.slice(0, 6),
+                        texts: [...batch.texts],
+                        plateNumber: analysis.plateNumber || '',
+                        vinNumber: analysis.vinNumber || '',
+                        primaryRawMsg: batch.primaryRawMsg || batch.rawMsgs[batch.rawMsgs.length - 1]
+                      });
+                    } else {
+                      this.incompleteCases.delete(batchKey);
                     }
 
                     let autoRepliedOnWhatsApp = false;
@@ -666,11 +757,14 @@ function createWhatsAppManager() {
         msgPayload.mentions = mentions;
       }
 
-      await this.sock.sendMessage(
+      const sentInfo = await this.sock.sendMessage(
         targetJid,
         msgPayload,
         quotedMsg ? { quoted: quotedMsg } : undefined
       );
+      if (sentInfo?.key?.id) {
+        this.botSentIds.add(sentInfo.key.id);
+      }
 
       const sentRecord = {
         id: `sent_${Date.now()}`,
