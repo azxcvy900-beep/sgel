@@ -10,10 +10,17 @@ import {
   getRecentMessagesFromFirebase,
   getRecentPrivateChatFromFirebase,
   pushPrivateChatMessageToFirebase,
+  clearPrivateChatFromFirebase,
   patchFirebaseNode
 } from '../../../lib/firebaseServer';
 
 export const dynamic = 'force-dynamic';
+
+export async function DELETE() {
+  const ok = await clearPrivateChatFromFirebase();
+  const rules = await getRulesContextFromFirebase();
+  return NextResponse.json({ ok, rules });
+}
 
 export async function POST(request) {
   try {
@@ -168,6 +175,11 @@ export async function POST(request) {
       }
     }
 
+    if (aiRes.clearChat) {
+      await clearPrivateChatFromFirebase();
+      appliedChanges.push('تم مسح المحادثة السابقة مع بقاء القواعد محفوظة');
+    }
+
     const assistantRecord = {
       id: `pchat_${Date.now() + 1}_${Math.random().toString(36).slice(2, 5)}`,
       role: 'assistant',
@@ -181,6 +193,7 @@ export async function POST(request) {
 
     return NextResponse.json({
       ok: true,
+      cleared: Boolean(aiRes.clearChat),
       reply: assistantRecord,
       appliedChanges,
       rules: {

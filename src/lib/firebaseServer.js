@@ -62,7 +62,35 @@ export async function pushVehicleRecordToFirebase(record) {
 }
 
 export async function pushPrivateChatMessageToFirebase(chatMsg) {
-  return rtdbPut(`privateChat/${chatMsg.id}`, chatMsg);
+  const ok = await rtdbPut(`privateChat/${chatMsg.id}`, chatMsg);
+  // Keep latest 50 privateChat items to save database space (rules remain untouched)
+  try {
+    const all = await rtdbGet('privateChat');
+    if (all && typeof all === 'object') {
+      const sorted = Object.values(all)
+        .filter(Boolean)
+        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+      if (sorted.length > 50) {
+        const toDelete = sorted.slice(0, sorted.length - 50);
+        await Promise.all(
+          toDelete.map((item) =>
+            fetch(`${RTDB_BASE}/privateChat/${item.id}.json`, { method: 'DELETE' }).catch(() => {})
+          )
+        );
+      }
+    }
+  } catch {}
+  return ok;
+}
+
+export async function clearPrivateChatFromFirebase() {
+  try {
+    const res = await fetch(`${RTDB_BASE}/privateChat.json`, { method: 'DELETE' });
+    return res.ok;
+  } catch (err) {
+    console.warn('Firebase clear privateChat error:', err.message);
+    return false;
+  }
 }
 
 export async function saveBranchesToFirebase(branches) {

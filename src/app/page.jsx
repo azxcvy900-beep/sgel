@@ -523,6 +523,25 @@ export default function WhatsAppMonitorDashboard() {
     showToast('success', 'تم تأشير الملاحظة كمراجعة');
   };
 
+  const handleClearPrivateChat = async () => {
+    if (privateChat.length === 0) return;
+    if (!window.confirm('هل تريد مسح رسائل المحادثة لتوفير مساحة؟ (جميع القواعد والتعليمات ستبقى محفوظة في قاعدة البيانات)')) {
+      return;
+    }
+    try {
+      const res = await fetch('/api/private-chat', { method: 'DELETE' });
+      const data = await res.json();
+      if (data.ok) {
+        setPrivateChat([]);
+        showToast('success', 'تم مسح المحادثة مع بقاء جميع القواعد محفوظة');
+      } else {
+        showToast('error', 'تعذر مسح المحادثة');
+      }
+    } catch {
+      showToast('error', 'فشل الاتصال بالخادم');
+    }
+  };
+
   const handleManualAddRule = async (e) => {
     e.preventDefault();
     if (!newRuleTitle.trim() || !newRuleDetail.trim()) return;
@@ -921,18 +940,32 @@ export default function WhatsAppMonitorDashboard() {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setShowRulesDrawer(!showRulesDrawer)}
-                  className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition ${
-                    showRulesDrawer
-                      ? 'bg-emerald-600 text-white border-emerald-600'
-                      : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 dark:border-slate-700'
-                  }`}
-                >
-                  <BookOpen className="w-3.5 h-3.5" />
-                  <span>القواعد ({rulesContext.items?.length || 0})</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  {privateChat.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleClearPrivateChat}
+                      className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 dark:bg-slate-800 dark:hover:bg-rose-950/40 dark:hover:text-rose-300 text-slate-600 dark:text-slate-300 text-xs font-bold flex items-center gap-1.5 transition"
+                      title="مسح المحادثة لتوفير مساحة مع بقاء القواعد محفوظة"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">مسح المحادثة</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setShowRulesDrawer(!showRulesDrawer)}
+                    className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition ${
+                      showRulesDrawer
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    <span>القواعد ({rulesContext.items?.length || 0})</span>
+                  </button>
+                </div>
               </div>
 
               {/* Messages Feed */}
