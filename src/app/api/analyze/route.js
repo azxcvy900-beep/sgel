@@ -121,7 +121,11 @@ export async function POST(request) {
         analysis
       });
 
-      if (analysis.isVehicleMaintenance || imageList.length > 0 || analysis.plateNumber || analysis.vinNumber) {
+      if (
+        !analysis.isWorkOrderEmail &&
+        !analysis.isOrderLookup &&
+        (analysis.isVehicleMaintenance || imageList.length > 0)
+      ) {
         savedVehicle = {
           id: `veh_${now}_${Math.random().toString(36).slice(2, 5)}`,
           messageId: msgId,

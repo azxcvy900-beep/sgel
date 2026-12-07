@@ -606,7 +606,11 @@ function createWhatsAppManager() {
 
                     const now = Date.now();
                     let savedVehicleId = batch.resumeVehicleId || null;
-                    if (analysis.isVehicleMaintenance || batch.images.length > 0 || analysis.plateNumber || analysis.vinNumber) {
+                    if (
+                      !analysis.isWorkOrderEmail &&
+                      !analysis.isOrderLookup &&
+                      (analysis.isVehicleMaintenance || batch.images.length > 0)
+                    ) {
                       savedVehicleId = savedVehicleId || `veh_${now}_${Math.random().toString(36).slice(2, 5)}`;
                       await pushVehicleRecordToFirebase({
                         id: savedVehicleId,

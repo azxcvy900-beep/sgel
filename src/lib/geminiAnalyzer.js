@@ -161,19 +161,18 @@ ${rulesBlock}
    - سجل السيارات السابق (هل العداد الحالي أقل من السابق؟ هل نفس القطعة تغيرت قبل أيام قليلة؟ هل اللوحة أو الشركة متضاربة؟ هل توجد صورة ناقصة أو غير واضحة؟ هل هناك أي شيء غريب أو مريب في النص أو الصور؟).
 3. حدد الشركة/الفرع/القروب المعني: اعتمد اسم القروب (${chatName || 'غير محدد'}) أو الشركة الظاهرة في الاستمارة/النص، وطابقه مع قائمة الفروع إن ناسبت: ${JSON.stringify(branchList)}.
 4. إذا لاحظت أي خطأ، نقص صورة، قراءة شاذة، تناقض، أو شيء غريب يستحق تنبيه صاحب العمل في "الدردشة الخاصة"، فعّل \`hasObservationOrAnomaly: true\` واكتب رسالة تنبيه واضحة ومباشرة له بصيغة المساعد الشخصي (\`observationMessage\`).
-5. **تمييز طلبات الصيانة (ايميلات/رسائل متعددة أو مفردة تحتوي رقم الهيكل VIN + اللوحة + المتطلبات) مقابل الاستفسار عن وجود طلب:**
-   - إذا كانت الرسالة عبارة عن **طلب تعميد/صيانة جديد** (سواء طلب لمركبة واحدة أو رسالة إيميل مجمعة تحتوي على عدة طلبات لعدة مركبات، مثل 5 أو 10 مركبات مع أرقام هيكل VIN + لوحات + متطلبات):
-     - استخرج \`isOrder: true\` و\`isOrderLookup: false\` و\`shouldAutoReplyOnWhatsApp: false\`.
-     - واستخرج **كل مركبة** في مصفوفة \`extractedOrders\` (لكل مركبة: \`plateNumber\`، \`vinNumber\`، \`carModel\`، \`itemsSummary\`).
-   - إذا كانت الرسالة **سؤالاً أو استفساراً عن وجود طلب للمركبة** (مثل: "هل لهذه المركبة طلب؟" أو "هل له طلب؟" أو إرسال صورة لوحة/استمارة أو رقم لوحة بدون نص صيانة مكتمل): اجعل \`isOrderLookup: true\`.
-6. **الرد التلقائي على المرسل أو المنشن في واتساب (\`shouldAutoReplyOnWhatsApp\` و \`mentionPhones\`):**
-   - افحص قواعد صاحب العمل الفعّالة في الأعلى بدقة:
-   - **أولاً (الاستفسار عن طلب سيارة ومنشن المسؤول):** إذا كانت الرسالة استفساراً عن وجود طلب سيارة (\`isOrderLookup: true\`) وكانت القواعد تحدد مسؤولاً للمنشن (مثل \`0539893200\`)، فاجعل \`shouldAutoReplyOnWhatsApp: true\` وضع رقم المسؤول في \`mentionPhones: ["0539893200"]\` واكتب في \`suggestedReply\` منشن المسؤول بصيغة \`@966539893200\` مع السؤال (مثال: \`@966539893200 هل له طلب؟ (اللوحة: ...)\`).
-   - **ثانياً (نقص الصور أو عدم وضوح اللوحة أو مخالفة العداد):** إذا كانت قواعده تقضي بإرسال تنبيه تلقائي للمرسل عند وجود نقص في الصور الثلاث (الاستمارة، العداد الكلي، القطعة) أو عدم وضوح رقم اللوحة أو استخدام عداد الرحلات (Trip) أو اختلاف اللوحة بين النص والاستمارة، فاجعل \`shouldAutoReplyOnWhatsApp: true\` **فقط عندما يوجد هذا النقص أو الخلل**، واكتب في \`suggestedReply\` رسالة مهذبة ومختصرة ومباشرة للمرسل (وسيتم ربطها تلقائياً برد مقتبس على نفس رسالته وصوره).
-   - **ثالثاً:** إذا كانت المعاملة مكتملة وسليمة تماماً ولا تستدعي استفساراً، اجعل \`shouldAutoReplyOnWhatsApp: false\`.
+5. **القاعدة الذهبية — التمييز بين "طلب/إيميل شركة وارد" وبين "تقرير صيانة فني":**
+   - **طلب / إيميل شركة وارد (isWorkOrderEmail: true):** رسالة نصية بدون صور (تبدأ غالباً برقم طلب وشرطات مثل 201504---- أو تحتوي رقم هيكل VIN + لوحة + الخدمة المطلوبة أو تبديل كفرات بدون عبارات إنجاز مثل "تم تغيير/تم تبديل/تم الانتهاء"). هذه **إيميلات طلبات تُحفظ في الأرشيف فقط**؛ **ممنوع تماماً** طلب الصور الثلاث عليها أو اعتبارها ناقصة الصور! اجعل لها: isWorkOrderEmail: true, isOrder: true, isOrderLookup: false, isVehicleMaintenance: false, missingItems: [], hasObservationOrAnomaly: false, shouldAutoReplyOnWhatsApp: false!
+   - **تقرير تنفيذ صيانة من الفني (isVehicleMaintenance: true):** رسالة تحتوي **صوراً** أو عبارة إنجاز ("تم تبديل / تم تغيير / تم الانتهاء / عداد ...") — هذه فقط التي يُطبق عليها فحص الصور الثلاث (الاستمارة + العداد الكلي + القطع) والنص!
+   - **استفسار عن وجود طلب (isOrderLookup: true):** رسالة مثل ("هل لهذه المركبة طلب؟" أو "هل في طلب؟" أو "هل له طلب؟" مع صورة لوحة/استمارة أو رقم لوحة).
+6. **الرد التلقائي على المرسل أو المنشن في واتساب (shouldAutoReplyOnWhatsApp و mentionPhones):**
+   - **أولاً (isWorkOrderEmail: true):** اجعل shouldAutoReplyOnWhatsApp: false دائماً!
+   - **ثانياً (isOrderLookup: true):** فعّل الرد والمنشن للمسؤول (0539893200).
+   - **ثالثاً (تقرير فني فيه نقص صور/بيانات أو عدم وضوح اللوحة أو عداد رحلات):** فعّل shouldAutoReplyOnWhatsApp: true واكتب في suggestedReply طلب استكمال الناقص.
 
 أرجع JSON فقط بهذا الشكل الدقيق بدون أي نص إضافي:
 {
+  "isWorkOrderEmail": true أو false,
   "isVehicleMaintenance": true أو false,
   "isOrder": true أو false,
   "isOrderLookup": true أو false,
@@ -250,12 +249,34 @@ ${recentVehiclesBlock}
       : [];
 
     const isLookupFlag = Boolean(p.isOrderLookup);
+    const hasCompletedActionWords = /(تم\s+(تغيير|تبديل|تركيب|اصلاح|إصلاح|الانتهاء|عمل)|مكتمل|جاهز|انتهت)/.test(
+      normalizeArabic(messageText)
+    );
+    const isEmailOrderPattern =
+      imageParts.length === 0 &&
+      !isLookupFlag &&
+      !hasCompletedActionWords &&
+      Boolean(
+        p.isWorkOrderEmail ||
+          /\d{4,7}\s*-{2,}/.test(messageText) ||
+          (/الخدمة المطلوبة|موقع العميل|طلب صيانة|تعميد/.test(messageText) && !p.odometerKm) ||
+          (/[A-HJ-NPR-Z0-9]{10,17}/i.test(messageText) && !p.odometerKm)
+      );
+
+    const effectiveMissingItems = isEmailOrderPattern ? [] : missingItems;
+    const effectiveHasObservation = isEmailOrderPattern ? false : hasObservation;
+
     return {
-      isVehicleMaintenance: Boolean(p.isVehicleMaintenance || p.plateNumber || p.vinNumber || imageParts.length > 0),
-      isOrder: !isLookupFlag && Boolean(p.isOrder || p.isVehicleMaintenance || extractedOrders.length > 0),
+      isWorkOrderEmail: isEmailOrderPattern,
+      isVehicleMaintenance: isEmailOrderPattern
+        ? false
+        : Boolean(p.isVehicleMaintenance || p.plateNumber || p.vinNumber || imageParts.length > 0),
+      isOrder: !isLookupFlag && Boolean(isEmailOrderPattern || p.isOrder || p.isVehicleMaintenance || extractedOrders.length > 0),
       isOrderLookup: isLookupFlag,
-      intent: p.intent || (imageParts.length > 0 ? 'صيانة سيارة' : 'استفسار'),
-      urgency: p.urgency || (p.observationSeverity === 'critical' ? 'عاجل' : 'متوسط'),
+      intent: isEmailOrderPattern
+        ? 'طلب جديد'
+        : p.intent || (imageParts.length > 0 ? 'صيانة سيارة' : 'استفسار'),
+      urgency: isEmailOrderPattern ? 'عادي' : p.urgency || (p.observationSeverity === 'critical' ? 'عاجل' : 'متوسط'),
       branchName: p.branchName || chatName || 'غير محدد',
       plateNumber: (p.plateNumber || extractedOrders[0]?.plateNumber || '').trim(),
       vinNumber: (p.vinNumber || extractedOrders[0]?.vinNumber || '').trim().toUpperCase(),
@@ -265,15 +286,22 @@ ${recentVehiclesBlock}
       partsChanged: Array.isArray(p.partsChanged) ? p.partsChanged.filter(Boolean) : [],
       photosDetected,
       photoCount: imageParts.length,
-      missingItems,
-      hasObservationOrAnomaly: hasObservation,
-      observationSeverity: p.observationSeverity || (hasObservation ? 'warning' : 'info'),
-      observationMessage:
-        (p.observationMessage || '').trim() ||
-        (missingItems.length > 0 ? `نقص في المرفقات: ${missingItems.join('، ')}` : p.alertReason || ''),
-      shouldAutoReplyOnWhatsApp: Boolean(p.shouldAutoReplyOnWhatsApp),
-      mentionPhones: Array.isArray(p.mentionPhones) ? p.mentionPhones.filter(Boolean).map(String) : [],
-      needsAlert: hasObservation,
+      missingItems: effectiveMissingItems,
+      hasObservationOrAnomaly: effectiveHasObservation,
+      observationSeverity: effectiveHasObservation ? p.observationSeverity || 'warning' : 'info',
+      observationMessage: isEmailOrderPattern
+        ? ''
+        : (p.observationMessage || '').trim() ||
+          (effectiveMissingItems.length > 0
+            ? `نقص في المرفقات: ${effectiveMissingItems.join('، ')}`
+            : p.alertReason || ''),
+      shouldAutoReplyOnWhatsApp: isEmailOrderPattern ? false : Boolean(p.shouldAutoReplyOnWhatsApp),
+      mentionPhones: isEmailOrderPattern
+        ? []
+        : Array.isArray(p.mentionPhones)
+        ? p.mentionPhones.filter(Boolean).map(String)
+        : [],
+      needsAlert: isEmailOrderPattern ? false : effectiveHasObservation,
       alertTitle: p.alertTitle || (p.plateNumber ? `متابعة سيارة ${p.plateNumber}` : `متابعة ${chatName || senderName}`),
       alertReason: p.alertReason || p.observationMessage || '',
       itemsSummary:
@@ -529,21 +557,31 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
     /هل\s+له\s+طلب/.test(norm) ||
     (!isMaintenance && Boolean(plateNumber) && messageText.trim().length <= 35);
 
+  const isCompletedReport = /(تم\s+(تغيير|تبديل|تركيب|اصلاح|إصلاح|الانتهاء)|مكتمل|جاهز)/.test(norm);
+  const isWorkOrderEmail =
+    imageCount === 0 &&
+    !isOrderLookup &&
+    !isCompletedReport &&
+    (/\d{4,7}\s*-{2,}/.test(messageText) || Boolean(vinNumber) || /الخدمة المطلوبة|موقع العميل|طلب صيانة|تعميد/.test(messageText));
+
   const missingItems = [];
-  if (imageCount > 0 && imageCount < 3) {
-    missingItems.push(`عدد الصور المرفقة (${imageCount}) أقل من 3 صور (الاستمارة + العداد + القطع)`);
-  }
-  if (!messageText.trim() && !isOrderLookup) {
-    missingItems.push('لا يوجد نص توضيحي أسفل الصور');
+  if (!isWorkOrderEmail) {
+    if (imageCount > 0 && imageCount < 3) {
+      missingItems.push(`عدد الصور المرفقة (${imageCount}) أقل من 3 صور (الاستمارة + العداد + القطع)`);
+    }
+    if (!messageText.trim() && !isOrderLookup) {
+      missingItems.push('لا يوجد نص توضيحي أسفل الصور');
+    }
   }
 
-  const hasObservation = isUrgent || missingItems.length > 0 || isOrderLookup;
+  const hasObservation = !isWorkOrderEmail && (isUrgent || missingItems.length > 0 || isOrderLookup);
   return {
-    isVehicleMaintenance: isMaintenance,
-    isOrder: isMaintenance && !isOrderLookup,
+    isWorkOrderEmail,
+    isVehicleMaintenance: isWorkOrderEmail ? false : isMaintenance,
+    isOrder: (isWorkOrderEmail || isMaintenance) && !isOrderLookup,
     isOrderLookup,
     extractedOrders: [],
-    intent: isOrderLookup ? 'استفسار عن طلب' : isMaintenance ? 'صيانة سيارة' : 'محادثة عادية',
+    intent: isWorkOrderEmail ? 'طلب جديد' : isOrderLookup ? 'استفسار عن طلب' : isMaintenance ? 'صيانة سيارة' : 'محادثة عادية',
     urgency: isUrgent ? 'عاجل' : hasObservation ? 'متوسط' : 'عادي',
     branchName: matchedBranch,
     plateNumber,
