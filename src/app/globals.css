@@ -8,10 +8,8 @@
 
 html,
 body {
-  font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+  font-family: 'IBM Plex Sans Arabic', 'Cairo', 'Segoe UI', Tahoma, system-ui, -apple-system, sans-serif;
   direction: rtl;
-  background-color: #020617;
-  color: #f1f5f9;
 }
 
 /* Custom subtle scrollbars */
@@ -21,14 +19,18 @@ body {
 }
 
 ::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.5);
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.5);
+  background: rgba(148, 163, 184, 0.45);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.7);
+  background: rgba(100, 116, 139, 0.7);
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: rgba(71, 85, 105, 0.6);
 }
