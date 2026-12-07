@@ -9,9 +9,10 @@
 const DEFAULT_BRANCHES = ['الفرع الرئيسي', 'فرع الرياض', 'فرع جدة', 'فرع الدمام'];
 const CANDIDATE_MODELS = [
   'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-3-flash-preview',
   'gemini-3.8-flash',
-  'gemini-3.5-flash'
+  'gemini-3.1-flash-lite'
 ];
 
 function normalizeArabic(str) {
@@ -46,14 +47,15 @@ function sanitizeImagePart(img) {
   };
 }
 
-async function callGeminiJson({ systemPrompt, userParts, apiKey, temperature = 0.2 }) {
+async function callGeminiJson({ systemPrompt, userParts, apiKey, temperature = 0.2, timeoutOverrideMs = 0 }) {
   const cleanKey = (apiKey || process.env.GEMINI_API_KEY || process.env.NEXT_PUBLIC_GEMINI_API_KEY || '').trim();
   if (!cleanKey) {
     return { ok: false, reason: 'no-key', data: null, model: null };
   }
 
   const hasImages = Array.isArray(userParts) && userParts.length > 1;
-  const timeoutMs = hasImages ? 18000 : 7500;
+  const timeoutMs = timeoutOverrideMs || (hasImages ? 22000 : 14000);
+  let lastReason = 'failed';
 
   for (const model of CANDIDATE_MODELS) {
     try {
@@ -82,15 +84,15 @@ async function callGeminiJson({ systemPrompt, userParts, apiKey, temperature = 0
         return { ok: true, data: parsed, model };
       }
 
-      if (res.status === 429 || res.status === 503) {
-        continue;
-      }
-    } catch {
-      // Try next candidate model immediately
+      if (res.status === 429) lastReason = 'quota';
+      else if (res.status === 503) lastReason = 'overload';
+      else lastReason = `http_${res.status}`;
+    } catch (err) {
+      lastReason = err?.name === 'TimeoutError' ? 'timeout' : 'network';
     }
   }
 
-  return { ok: false, reason: 'failed', data: null, model: null };
+  return { ok: false, reason: lastReason, data: null, model: null };
 }
 
 function formatRulesForPrompt(rulesContext) {
@@ -305,30 +307,30 @@ export async function chatWithGeminiMonitor({
 
   const vehiclesSummary = Array.isArray(vehicleHistory) && vehicleHistory.length > 0
     ? vehicleHistory
-        .slice(0, 20)
+        .slice(0, 10)
         .map(
           (v) =>
-            `- [${v.createdAt ? new Date(v.createdAt).toLocaleString('ar-SA') : ''}] الشركة/القروب: ${v.branchName || v.chatName || 'غير محدد'} | اللوحة: ${v.plateNumber || 'غير واضحة'} | السيارة: ${v.carModel || '-'} | العداد: ${v.odometerKm ?? 'غير مقروء'} كم | القطع: ${(v.partsChanged || []).join('، ') || '-'} | الملاحظة: ${v.observationMessage || 'سليم'}`
+            `- [${v.createdAt ? new Date(v.createdAt).toLocaleDateString('ar-SA') : ''}] ${v.branchName || v.chatName || '-'} | لوحة: ${v.plateNumber || '-'} | هيكل: ${v.vinNumber || '-'} | العداد: ${v.odometerKm ?? '-'} كم | ${(v.partsChanged || []).join('، ') || '-'} | ${v.observationMessage || 'سليم'}`
         )
         .join('\n')
     : 'لا توجد سجلات سيارات مصورة محفوظة بعد.';
 
   const ordersSummary = Array.isArray(recentOrders) && recentOrders.length > 0
     ? recentOrders
-        .slice(0, 15)
+        .slice(0, 12)
         .map(
           (o) =>
-            `- [chatJid: ${o.chatJid} | msgId: ${o.messageId || ''}] العميل: ${o.customerName || o.phone} | الفرع: ${o.branchName || 'غير محدد'} | الحالة: ${o.status} | الاستعجال: ${o.urgency} | الملخص: ${o.itemsSummary || o.rawMessage} | تم الرد: ${o.replied ? 'نعم' : 'لا'}`
+            `- [chatJid: ${o.chatJid} | msgId: ${o.messageId || ''}] ${o.customerName || o.phone} | لوحة: ${o.plateNumber || '-'} | هيكل: ${o.vinNumber || '-'} | ${o.status} | ${(o.itemsSummary || o.rawMessage || '').slice(0, 120)}`
         )
         .join('\n')
     : 'لا توجد طلبات مسجلة حتى الآن.';
 
   const alertsSummary = Array.isArray(recentAlerts) && recentAlerts.length > 0
     ? recentAlerts
-        .slice(0, 15)
+        .slice(0, 10)
         .map(
           (a) =>
-            `- [chatJid: ${a.chatJid} | msgId: ${a.messageId || ''}] (${a.urgency || 'متوسط'}) ${a.title}: ${a.reason} | المرسل: ${a.senderName || a.phone} | مغلق: ${a.resolved ? 'نعم' : 'لا'}`
+            `- [chatJid: ${a.chatJid} | msgId: ${a.messageId || ''}] (${a.urgency || 'متوسط'}) ${a.title}: ${(a.reason || '').slice(0, 100)} | مغلق: ${a.resolved ? 'نعم' : 'لا'}`
         )
         .join('\n')
     : 'لا توجد تنبيهات مسجلة.';
@@ -338,15 +340,15 @@ export async function chatWithGeminiMonitor({
         .slice(0, 15)
         .map(
           (m) =>
-            `- [chatJid: ${m.chatJid} | msgId: ${m.id}] ${m.fromMe ? 'نحن (صادر)' : `${m.chatName || m.senderName} (${m.phone || ''})`}: "${m.text}"`
+            `- [chatJid: ${m.chatJid} | msgId: ${m.id}] ${m.fromMe ? 'نحن' : `${m.chatName || m.senderName}`}: "${(m.text || '').slice(0, 140)}"`
         )
         .join('\n')
     : 'لا توجد رسائل واتساب واردة بعد.';
 
   const conversationLines = Array.isArray(chatHistory) && chatHistory.length > 0
     ? chatHistory
-        .slice(-14)
-        .map((m) => `${m.role === 'user' ? 'صاحب العمل' : m.type === 'alert' ? `جمناي (تنبيه تلقائي${m.chatJid ? ` [chatJid: ${m.chatJid}]` : ''})` : 'جمناي'}: ${m.text}`)
+        .slice(-10)
+        .map((m) => `${m.role === 'user' ? 'صاحب العمل' : m.type === 'alert' ? `جمناي (تنبيه${m.chatJid ? ` [chatJid: ${m.chatJid}]` : ''})` : 'جمناي'}: ${(m.text || '').slice(0, 260)}`)
         .join('\n')
     : '';
 
@@ -430,7 +432,9 @@ ${matchedBlock}
     reply:
       result.reason === 'no-key'
         ? 'لم يتم ضبط مفتاح Gemini API بعد. أضف المفتاح في الإعدادات لأتمكن من محادثتك وحفظ قواعدك.'
-        : 'تعذر الاتصال بـ Gemini حالياً بسبب ضغط مؤقت على الخادم، يرجى إعادة المحاولة بعد ثوانٍ.',
+        : result.reason === 'quota'
+        ? 'تم الوصول للحد المؤقت لعدد الطلبات في الدقيقة على مفتاح Gemini المجاني (429) — انتظر 15 ثانية ثم أعد إرسال رسالتك.'
+        : 'تعذر الاتصال بـ Gemini حالياً بسبب ضغط مؤقت على خوادم Google، يرجى إعادة المحاولة بعد ثوانٍ.',
     companySummaryUpdate: null,
     rulesUpdates: [],
     whatsappActions: [],
