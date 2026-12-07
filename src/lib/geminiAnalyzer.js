@@ -162,8 +162,8 @@ ${rulesBlock}
 3. حدد الشركة/الفرع/القروب المعني: اعتمد اسم القروب (${chatName || 'غير محدد'}) أو الشركة الظاهرة في الاستمارة/النص، وطابقه مع قائمة الفروع إن ناسبت: ${JSON.stringify(branchList)}.
 4. إذا لاحظت أي خطأ، نقص صورة، قراءة شاذة، تناقض، أو شيء غريب يستحق تنبيه صاحب العمل في "الدردشة الخاصة"، فعّل \`hasObservationOrAnomaly: true\` واكتب رسالة تنبيه واضحة ومباشرة له بصيغة المساعد الشخصي (\`observationMessage\`).
 5. **القاعدة الذهبية — التمييز بين "طلب/إيميل شركة وارد" وبين "تقرير صيانة فني":**
-   - **طلب / إيميل شركة وارد (isWorkOrderEmail: true):** رسالة نصية بدون صور (تبدأ غالباً برقم طلب وشرطات مثل 201504---- أو تحتوي رقم هيكل VIN + لوحة + الخدمة المطلوبة أو تبديل كفرات بدون عبارات إنجاز مثل "تم تغيير/تم تبديل/تم الانتهاء"). هذه **إيميلات طلبات تُحفظ في الأرشيف فقط**؛ **ممنوع تماماً** طلب الصور الثلاث عليها أو اعتبارها ناقصة الصور! اجعل لها: isWorkOrderEmail: true, isOrder: true, isOrderLookup: false, isVehicleMaintenance: false, missingItems: [], hasObservationOrAnomaly: false, shouldAutoReplyOnWhatsApp: false!
-   - **تقرير تنفيذ صيانة من الفني (isVehicleMaintenance: true):** رسالة تحتوي **صوراً** أو عبارة إنجاز ("تم تبديل / تم تغيير / تم الانتهاء / عداد ...") — هذه فقط التي يُطبق عليها فحص الصور الثلاث (الاستمارة + العداد الكلي + القطع) والنص!
+   - **طلب / إيميل / تحويل شركة وارد (isWorkOrderEmail: true):** أي رسالة نصية بدون صور (سواء برقم طلب وشرطات مثل 201504----، أو بيانات سائق/جوال/موقع/مدينة/لوحة/نوع صيانة مثل: "اللوحة: ... السائق: ... الجوال: ... الموقع: ... الصيانة: ..." أو "بخصوص تغيير الزيت لأن مشت 5000 / الاسم / المدينة / الجوال") بدون عبارات إنجاز واضحة ("تم تبديل / تم تغيير / تم الانتهاء / خلصنا"). هذه **طلبات واردة تُحفظ في الأرشيف فقط**؛ **ممنوع تماماً** طلب الصور الثلاث عليها أو الرد عليها في واتساب! اجعل لها: isWorkOrderEmail: true, isOrder: true, isOrderLookup: false, isVehicleMaintenance: false, missingItems: [], hasObservationOrAnomaly: false, shouldAutoReplyOnWhatsApp: false!
+   - **تقرير تنفيذ صيانة من الفني (isVehicleMaintenance: true):** رسالة تحتوي **صوراً** أو عبارة إنجاز واضحة ("تم تبديل / تم تغيير / تم تركيب / تم الانتهاء / عداد ...") — هذه فقط التي يُطبق عليها فحص الصور الثلاث (الاستمارة + العداد الكلي + القطع) والنص!
    - **استفسار عن وجود طلب (isOrderLookup: true):** رسالة مثل ("هل لهذه المركبة طلب؟" أو "هل في طلب؟" أو "هل له طلب؟" مع صورة لوحة/استمارة أو رقم لوحة).
 6. **الرد التلقائي على المرسل أو المنشن في واتساب (shouldAutoReplyOnWhatsApp و mentionPhones):**
    - **أولاً (isWorkOrderEmail: true):** اجعل shouldAutoReplyOnWhatsApp: false دائماً!
@@ -249,19 +249,22 @@ ${recentVehiclesBlock}
       : [];
 
     const isLookupFlag = Boolean(p.isOrderLookup);
-    const hasCompletedActionWords = /(تم\s+(تغيير|تبديل|تركيب|اصلاح|إصلاح|الانتهاء|عمل)|مكتمل|جاهز|انتهت)/.test(
-      normalizeArabic(messageText)
-    );
+    const normMsgText = normalizeArabic(messageText);
+    const hasCompletedActionWords =
+      /(تم\s+(تغيير|تبديل|تركيب|اصلاح|فحص|الانتهاء|عمل|انجاز)|تمت\s+(الصيانه|صيانه|الخدمه)|انتهينا|خلصنا|غيرنا|بدلنا|ركبنا|مكتمل|جاهز)/.test(
+        normMsgText
+      );
+    const isDispatchOrOrderKeywords =
+      /\d{4,7}\s*-{2,}/.test(messageText) ||
+      /[A-HJ-NPR-Z0-9]{10,17}/i.test(messageText) ||
+      /(اللوحه|السائق|الجوال|الموقع|المدينه|الاسم|الصيانه|الخدمه المطلوبه|طلب صيانه|تعميد|بخصوص تغيير|مشت\s*[\d٠-٩]+|تغيير|تبديل|بطاريه|كفرات|زيت|فلتر|فحمات|بواجي)/.test(
+        normMsgText
+      );
     const isEmailOrderPattern =
       imageParts.length === 0 &&
       !isLookupFlag &&
       !hasCompletedActionWords &&
-      Boolean(
-        p.isWorkOrderEmail ||
-          /\d{4,7}\s*-{2,}/.test(messageText) ||
-          (/الخدمة المطلوبة|موقع العميل|طلب صيانة|تعميد/.test(messageText) && !p.odometerKm) ||
-          (/[A-HJ-NPR-Z0-9]{10,17}/i.test(messageText) && !p.odometerKm)
-      );
+      Boolean(p.isWorkOrderEmail || (isDispatchOrOrderKeywords && !p.odometerKm));
 
     const effectiveMissingItems = isEmailOrderPattern ? [] : missingItems;
     const effectiveHasObservation = isEmailOrderPattern ? false : hasObservation;
@@ -557,12 +560,18 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
     /هل\s+له\s+طلب/.test(norm) ||
     (!isMaintenance && Boolean(plateNumber) && messageText.trim().length <= 35);
 
-  const isCompletedReport = /(تم\s+(تغيير|تبديل|تركيب|اصلاح|إصلاح|الانتهاء)|مكتمل|جاهز)/.test(norm);
+  const isCompletedReport =
+    /(تم\s+(تغيير|تبديل|تركيب|اصلاح|فحص|الانتهاء|عمل|انجاز)|تمت\s+(الصيانه|صيانه|الخدمه)|انتهينا|خلصنا|غيرنا|بدلنا|ركبنا|مكتمل|جاهز)/.test(
+      norm
+    );
   const isWorkOrderEmail =
     imageCount === 0 &&
     !isOrderLookup &&
     !isCompletedReport &&
-    (/\d{4,7}\s*-{2,}/.test(messageText) || Boolean(vinNumber) || /الخدمة المطلوبة|موقع العميل|طلب صيانة|تعميد/.test(messageText));
+    (/\d{4,7}\s*-{2,}/.test(messageText) ||
+      Boolean(vinNumber) ||
+      /(اللوحه|السائق|الجوال|الموقع|المدينه|الاسم|الصيانه|الخدمه المطلوبه|طلب صيانه|تعميد|بخصوص تغيير|مشت\s*[\d٠-٩]+)/.test(norm) ||
+      isMaintenance);
 
   const missingItems = [];
   if (!isWorkOrderEmail) {
