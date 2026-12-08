@@ -1519,19 +1519,72 @@ function createWhatsAppManager() {
       return this.getPublicState();
     },
 
+    async resolveSendTargets(jid) {
+      const raw = String(jid || '').trim();
+      if (!raw) return [];
+      if (raw.endsWith('@g.us') || raw.endsWith('@lid')) return [raw];
+
+      const normDigits = normalizePhoneDigits(raw.split('@')[0].split(':')[0]);
+      if (!normDigits) return [raw];
+
+      const targets = [];
+      const addTarget = (t) => {
+        if (t && !targets.includes(t)) targets.push(t);
+      };
+
+      // 1) Check already-cached group participants for exact @lid mapping (required by WhatsApp for LID DMs)
+      for (const parts of this.groupParticipants.values()) {
+        const matched = (parts || []).find((p) => {
+          const pNum = normalizePhoneDigits(String(p?.phoneNumber || p?.jid || p?.id || '').split('@')[0].split(':')[0]);
+          return pNum === normDigits;
+        });
+        if (matched?.id) addTarget(matched.id);
+      }
+
+      // 2) If not in cache yet (e.g. fresh startup), load joined groups or query onWhatsApp
+      if (targets.length === 0 && this.sock) {
+        try {
+          await this.getJoinedGroups();
+          for (const parts of this.groupParticipants.values()) {
+            const matched = (parts || []).find((p) => {
+              const pNum = normalizePhoneDigits(String(p?.phoneNumber || p?.jid || p?.id || '').split('@')[0].split(':')[0]);
+              return pNum === normDigits;
+            });
+            if (matched?.id) addTarget(matched.id);
+          }
+        } catch {}
+      }
+
+      if (targets.length === 0 && this.sock && typeof this.sock.onWhatsApp === 'function') {
+        try {
+          const waRes = await Promise.race([
+            this.sock.onWhatsApp(normDigits),
+            new Promise((r) => setTimeout(() => r([]), 5000))
+          ]);
+          const first = Array.isArray(waRes) ? waRes[0] : null;
+          if (first?.lid) addTarget(first.lid);
+          if (first?.jid) addTarget(first.jid);
+        } catch {}
+      }
+
+      addTarget(`${normDigits}@s.whatsapp.net`);
+      return targets;
+    },
+
     async sendMessage(jid, text, options = {}) {
       if (!this.sock || this.status !== 'connected') {
         throw new Error('الواتساب غير متصل حالياً. يرجى ربط الحساب أولاً.');
       }
-      const targetJid = jid.includes('@') ? jid : `${normalizePhoneDigits(jid)}@s.whatsapp.net`;
+      const candidateTargets = await this.resolveSendTargets(jid);
+      const primaryTarget = candidateTargets[0] || (jid.includes('@') ? jid : `${normalizePhoneDigits(jid)}@s.whatsapp.net`);
 
-      let participants = this.groupParticipants.get(targetJid) || [];
-      if (targetJid.endsWith('@g.us') && participants.length === 0) {
+      let participants = this.groupParticipants.get(primaryTarget) || [];
+      if (primaryTarget.endsWith('@g.us') && participants.length === 0) {
         try {
-          const meta = await this.sock.groupMetadata(targetJid);
+          const meta = await this.sock.groupMetadata(primaryTarget);
           if (Array.isArray(meta?.participants)) {
             participants = meta.participants;
-            this.groupParticipants.set(targetJid, participants);
+            this.groupParticipants.set(primaryTarget, participants);
           }
         } catch {}
       }
@@ -1550,26 +1603,40 @@ function createWhatsAppManager() {
         msgPayload.mentions = mentions;
       }
 
-      const sentInfo = await this.sock.sendMessage(
-        targetJid,
-        msgPayload,
-        quotedMsg ? { quoted: quotedMsg } : undefined
-      );
+      let sentInfo = null;
+      let usedTarget = primaryTarget;
+      let lastSendErr = null;
+      for (const cand of candidateTargets) {
+        try {
+          sentInfo = await this.sock.sendMessage(
+            cand,
+            msgPayload,
+            quotedMsg ? { quoted: quotedMsg } : undefined
+          );
+          usedTarget = cand;
+          break;
+        } catch (err) {
+          lastSendErr = err;
+        }
+      }
+      if (!sentInfo && lastSendErr) {
+        throw lastSendErr;
+      }
       if (sentInfo?.key?.id) {
         this.botSentIds.add(sentInfo.key.id);
       }
 
       const sentRecord = {
         id: `sent_${Date.now()}`,
-        chatJid: targetJid,
+        chatJid: usedTarget,
         senderName: 'أنا',
-        phone: targetJid.split('@')[0],
+        phone: usedTarget.split('@')[0],
         text: finalText,
         mentions,
         quotedMessageId: quotedMsg?.key?.id || null,
         timestamp: Date.now(),
         fromMe: true,
-        isGroup: targetJid.endsWith('@g.us'),
+        isGroup: usedTarget.endsWith('@g.us'),
         analysis: null
       };
       this.messages = [sentRecord, ...this.messages].slice(0, 150);
@@ -1712,7 +1779,9 @@ function createWhatsAppManager() {
       if (dailyEnabled && mgrPhone && hourNum >= dailyHour && schedState.lastDailyReportDate !== todayKey) {
         await manager.sendDailyManagerReport();
       }
-    } catch {}
+    } catch (schedErr) {
+      manager.addLog(`خطأ في مجدول التقارير: ${schedErr.message}`);
+    }
   };
   setTimeout(checkScheduledReports, 25000);
   setInterval(checkScheduledReports, 5 * 60 * 1000);
