@@ -23,6 +23,7 @@ import {
   getBranchesFromFirebase,
   searchActiveRequestsInFirebase,
   lookupPriorVehicleRequestSummary,
+  lookupVehicleExecutionByService,
   pruneOldRecordsFromFirebase,
   closeMatchingOpenOrdersInFirebase,
   auditVehicleHistoryInFirebase,
@@ -206,6 +207,43 @@ function createWhatsAppManager() {
         });
       }
       return out.sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+    },
+
+    resolveQuotedMessage(bm, targetChatJid, fallbackMsg) {
+      if (!bm) return fallbackMsg;
+      let origQuoted =
+        this.rawMsgsById.get(bm.messageId) ||
+        (bm.quotedStub?.key
+          ? { key: bm.quotedStub.key, message: { conversation: bm.quotedStub.text || bm.text || bm.summary || 'رسالة سابقة' } }
+          : null);
+
+      if (!origQuoted && bm.messageId && bm.chatJid) {
+        let participantJid;
+        if (bm.chatJid.endsWith('@g.us') && bm.phone) {
+          const parts = this.groupParticipants.get(bm.chatJid) || [];
+          const matchedP = parts.find(
+            (p) => String(p?.id || '').split('@')[0].split(':')[0] === bm.phone
+          );
+          if (matchedP?.id) {
+            participantJid = matchedP.id;
+          } else {
+            participantJid =
+              bm.phone.length >= 14 && !bm.phone.startsWith('966')
+                ? `${bm.phone}@lid`
+                : `${bm.phone}@s.whatsapp.net`;
+          }
+        }
+        origQuoted = {
+          key: {
+            remoteJid: bm.chatJid,
+            fromMe: false,
+            id: bm.messageId,
+            ...(participantJid ? { participant: participantJid } : {})
+          },
+          message: { conversation: bm.text || bm.summary || 'رسالة سابقة' }
+        };
+      }
+      return origQuoted && bm.chatJid === targetChatJid ? origQuoted : fallbackMsg;
     },
 
     async connect() {
@@ -772,10 +810,13 @@ function createWhatsAppManager() {
                       analysis.branchName = groupRule.city;
                     }
 
-                    // Silent coordination rule: text-only non-lookup messages from dispatcher or your coordination team stay silent
+                    // Silent coordination rule: text-only administrative messages from dispatcher or coordinators stay silent
+                    // (except order lookups, completion checks, or urgent client/branch problems)
                     if (
                       batch.images.length === 0 &&
                       !analysis.isOrderLookup &&
+                      !analysis.isCompletionCheck &&
+                      !analysis.isClientDisputeOrProblem &&
                       (senderRole === 'dispatcher' || senderRole === 'coordinator')
                     ) {
                       analysis.shouldAutoReplyOnWhatsApp = false;
@@ -785,10 +826,120 @@ function createWhatsAppManager() {
                     }
 
                     const primaryId = batch.msgIds[batch.msgIds.length - 1];
+                    const vehicleLabel = [
+                      analysis.plateNumber ? `اللوحة: ${analysis.plateNumber}` : '',
+                      analysis.vinNumber ? `الهيكل: ${analysis.vinNumber}` : ''
+                    ]
+                      .filter(Boolean)
+                      .join(' | ');
 
-                    // 2-Step Lookup across last 80 days if technician/supervisor asked "هل له طلب" or sent plate/VIN lookup
+                    // 1) Branch Pre-Work Inquiry ("يريد تغيير الزيت / نغير له؟") — don't ask for new-parts photo yet!
+                    let preWorkLookup = { found: false, summaryText: '', bestMatch: null };
+                    if (analysis.isPreWorkInquiry) {
+                      const fbSetPre = await getManagerSettingsFromFirebase().catch(() => null);
+                      const minOilKm = Number(fbSetPre?.oilMinKm || freshCfg.oilMinKm || 6500);
+                      const [orderRes, preAudit] = await Promise.all([
+                        analysis.plateNumber || analysis.vinNumber || combinedText
+                          ? lookupPriorVehicleRequestSummary({
+                              plateNumber: analysis.plateNumber,
+                              vinNumber: analysis.vinNumber,
+                              queryText: combinedText,
+                              excludeMsgIds: batch.msgIds,
+                              maxAgeDays: 80
+                            })
+                          : Promise.resolve({ found: false, summaryText: '', bestMatch: null }),
+                        analysis.plateNumber || analysis.vinNumber
+                          ? auditVehicleHistoryInFirebase({
+                              plateNumber: analysis.plateNumber,
+                              vinNumber: analysis.vinNumber,
+                              odometerKm: analysis.odometerKm,
+                              partsChanged: analysis.requestedService ? [analysis.requestedService] : [],
+                              rawMessage: combinedText,
+                              minOilKm,
+                              excludeMsgId: primaryId
+                            })
+                          : Promise.resolve({ anomalies: [], oilChangeNormal: false, prevOdometer: null })
+                      ]);
+                      preWorkLookup = orderRes;
+
+                      const earlyOil = preAudit.anomalies.find((a) => a.type === 'early_oil_change');
+                      const odoNote =
+                        analysis.odometerKm != null ? ` (العداد الحالي: ${analysis.odometerKm.toLocaleString('en-US')} كم)` : '';
+
+                      if (earlyOil) {
+                        analysis.mentionPhones = [activeDispatcherPhone];
+                        analysis.suggestedReply = `⚠️ تنبيه قبل التنفيذ: @${normalizePhoneDigits(activeDispatcherPhone)} ${earlyOil.message}`;
+                        analysis.shouldAutoReplyOnWhatsApp = true;
+                        analysis.hasObservationOrAnomaly = true;
+                        analysis.needsAlert = true;
+                        analysis.observationSeverity = 'warning';
+                        analysis.alertTitle = `مراجعة ممشى الزيت قبل التنفيذ (${analysis.plateNumber || batch.chatName})`;
+                        analysis.observationMessage = earlyOil.message;
+                      } else if (preWorkLookup.found && preWorkLookup.bestMatch && (preWorkLookup.bestMatch.daysAgo || 0) < 30) {
+                        analysis.suggestedReply = `نعم، يوجد طلب مسجل لهذه المركبة${vehicleLabel ? ` (${vehicleLabel})` : ''}${odoNote} ✅ — بعد التنفيذ يرجى إرفاق صورة القطعة/الزيت الجديد مع النص التوضيحي.`;
+                        analysis.shouldAutoReplyOnWhatsApp = true;
+                        analysis.hasObservationOrAnomaly = true;
+                        analysis.observationSeverity = 'info';
+                        analysis.alertTitle = `استفسار قبل التنفيذ — طلب ساري (${analysis.plateNumber || batch.chatName})`;
+                        analysis.observationMessage = `الفرع يسأل قبل التنفيذ (${analysis.requestedService || 'صيانة'})${odoNote} ويوجد طلب مسجل:\n${preWorkLookup.summaryText}`;
+                      } else {
+                        analysis.mentionPhones = [activeDispatcherPhone];
+                        analysis.suggestedReply = `انتظر ⏳ @${normalizePhoneDigits(activeDispatcherPhone)} الفرع يستفسر قبل التنفيذ (${analysis.requestedService || 'صيانة'}${vehicleLabel ? ` — ${vehicleLabel}` : ''}${odoNote}) — هل يوجد طلب/تعميد لهذه المركبة؟`;
+                        analysis.shouldAutoReplyOnWhatsApp = true;
+                        analysis.hasObservationOrAnomaly = true;
+                        analysis.needsAlert = true;
+                        analysis.observationSeverity = 'warning';
+                        analysis.alertTitle = `استفسار قبل التنفيذ بدون طلب (${analysis.plateNumber || batch.chatName})`;
+                        analysis.observationMessage = `الفرع أرسل استفساراً قبل الشغل (${analysis.requestedService || 'صيانة'})${odoNote} ولم يُعثر على طلب حالي — تم التوجيه لمسؤول الطلبات.`;
+                      }
+                    }
+
+                    // 2) Reverse Check: Dispatcher asks "هل تم الطلب؟ / هل غيرتم الكفرات؟" (service-aware matching!)
+                    let execCheckResult = { foundExact: false, exactMatch: null, otherExecutions: [], askedLabel: '' };
+                    if (analysis.isCompletionCheck && (analysis.plateNumber || analysis.vinNumber || combinedText)) {
+                      execCheckResult = await lookupVehicleExecutionByService({
+                        plateNumber: analysis.plateNumber,
+                        vinNumber: analysis.vinNumber,
+                        requestedService: analysis.requestedService,
+                        queryText: combinedText,
+                        excludeMsgIds: batch.msgIds,
+                        maxAgeDays: 80
+                      });
+
+                      if (execCheckResult.foundExact && execCheckResult.exactMatch) {
+                        const em = execCheckResult.exactMatch;
+                        analysis.suggestedReply =
+                          em.chatJid === batch.chatJid
+                            ? `نعم تم التنفيذ — تقصد هذا؟ 👆`
+                            : `نعم تم التنفيذ (${em.dateStr} — ${em.catLabels}):\n${em.summary}`;
+                        analysis.shouldAutoReplyOnWhatsApp = true;
+                        analysis.hasObservationOrAnomaly = true;
+                        analysis.observationSeverity = 'info';
+                        analysis.alertTitle = `تأكيد تنفيذ (${analysis.plateNumber || analysis.vinNumber || batch.chatName})`;
+                        analysis.observationMessage = `سأل مسؤول الطلبات عن التنفيذ وتمت مطابقة السجل والصور (${em.catLabels} — بتاريخ ${em.dateStr}).`;
+                      } else {
+                        const supList = supervisorPhones.length > 0 ? supervisorPhones : [];
+                        const supTags = supList.map((p) => `@${normalizePhoneDigits(p)}`).join(' ');
+                        if (supList.length > 0) analysis.mentionPhones = supList;
+
+                        const otherNote =
+                          execCheckResult.otherExecutions.length > 0 && execCheckResult.askedLabel
+                            ? ` (الموجود بالنظام فقط: ${execCheckResult.otherExecutions[0].catLabels} بتاريخ ${execCheckResult.otherExecutions[0].dateStr})`
+                            : '';
+
+                        analysis.suggestedReply = `${supTags ? `${supTags} ` : ''}لم يُسجل تنفيذ${execCheckResult.askedLabel ? ` (${execCheckResult.askedLabel})` : ''}${otherNote} — هل تم الطلب وأين الصور؟`;
+                        analysis.shouldAutoReplyOnWhatsApp = true;
+                        analysis.hasObservationOrAnomaly = true;
+                        analysis.needsAlert = true;
+                        analysis.observationSeverity = 'warning';
+                        analysis.alertTitle = `استفسار عن تنفيذ غير مسجل (${analysis.plateNumber || batch.chatName})`;
+                        analysis.observationMessage = `سأل مسؤول الطلبات "${combinedText.slice(0, 80)}" ولم يظهر تنفيذ مطابق للخدمة المطلوبة${otherNote} — تم التوجيه لمسؤولي الفرع.`;
+                      }
+                    }
+
+                    // 3) 2-Step Lookup across last 80 days if technician/supervisor asked "هل له طلب" or sent plate/VIN lookup
                     let priorLookup = { found: false, summaryText: '', bestMatch: null };
-                    if (analysis.isOrderLookup && (analysis.plateNumber || analysis.vinNumber || combinedText)) {
+                    if (analysis.isOrderLookup && !analysis.isCompletionCheck && !analysis.isPreWorkInquiry && (analysis.plateNumber || analysis.vinNumber || combinedText)) {
                       priorLookup = await lookupPriorVehicleRequestSummary({
                         plateNumber: analysis.plateNumber,
                         vinNumber: analysis.vinNumber,
@@ -855,6 +1006,8 @@ function createWhatsAppManager() {
                     if (
                       !analysis.isWorkOrderEmail &&
                       !analysis.isOrderLookup &&
+                      !analysis.isPreWorkInquiry &&
+                      !analysis.isCompletionCheck &&
                       (analysis.plateNumber || analysis.vinNumber)
                     ) {
                       const fbSettingsAudit = await getManagerSettingsFromFirebase().catch(() => null);
@@ -905,6 +1058,9 @@ function createWhatsAppManager() {
                     if (
                       !analysis.isWorkOrderEmail &&
                       !analysis.isOrderLookup &&
+                      !analysis.isPreWorkInquiry &&
+                      !analysis.isCompletionCheck &&
+                      !analysis.isClientDisputeOrProblem &&
                       (analysis.isVehicleMaintenance || batch.images.length > 0)
                     ) {
                       savedVehicleId = savedVehicleId || `veh_${now}_${Math.random().toString(36).slice(2, 5)}`;
@@ -936,6 +1092,9 @@ function createWhatsAppManager() {
                     const stillIncomplete =
                       (batch.images.length > 0 || analysis.isVehicleMaintenance) &&
                       !analysis.isOrderLookup &&
+                      !analysis.isPreWorkInquiry &&
+                      !analysis.isCompletionCheck &&
+                      !analysis.isClientDisputeOrProblem &&
                       ((analysis.missingItems && analysis.missingItems.length > 0) || !combinedText);
 
                     if (stillIncomplete) {
@@ -954,6 +1113,9 @@ function createWhatsAppManager() {
                       if (
                         !analysis.isWorkOrderEmail &&
                         !analysis.isOrderLookup &&
+                        !analysis.isPreWorkInquiry &&
+                        !analysis.isCompletionCheck &&
+                        !analysis.isClientDisputeOrProblem &&
                         (analysis.plateNumber || analysis.vinNumber) &&
                         (batch.images.length > 0 || analysis.isVehicleMaintenance)
                       ) {
@@ -984,44 +1146,19 @@ function createWhatsAppManager() {
                     ) {
                       try {
                         const inquiryRawMsg = batch.primaryRawMsg || batch.rawMsgs[batch.rawMsgs.length - 1];
-                        if (analysis.isOrderLookup && priorLookup.found && priorLookup.bestMatch) {
+                        if (analysis.isCompletionCheck && execCheckResult.foundExact && execCheckResult.exactMatch) {
+                          const execQuoted = this.resolveQuotedMessage(execCheckResult.exactMatch, batch.chatJid, inquiryRawMsg);
+                          const sentRec = await this.sendMessage(batch.chatJid, analysis.suggestedReply, {
+                            quotedMsg: execQuoted
+                          });
+                          autoRepliedOnWhatsApp = true;
+                          autoReplySentText = sentRec.text || analysis.suggestedReply;
+                          this.addLog(`تم تأكيد التنفيذ والتشيير على صوره بـ "تقصد هذا؟" (${batch.chatName})`);
+                        } else if (analysis.isOrderLookup && priorLookup.found && priorLookup.bestMatch) {
                           const bm = priorLookup.bestMatch;
                           const isOlderThanMonth = (bm.daysAgo || 0) >= 30;
-                          let origQuoted =
-                            this.rawMsgsById.get(bm.messageId) ||
-                            (bm.quotedStub?.key
-                              ? { key: bm.quotedStub.key, message: { conversation: bm.quotedStub.text || bm.text || 'طلب مركبة' } }
-                              : null);
-
-                          // Reconstruct valid Baileys quote key for older stored messages (handling @lid vs @s.whatsapp.net)
-                          if (!origQuoted && bm.messageId && bm.chatJid) {
-                            let participantJid;
-                            if (bm.chatJid.endsWith('@g.us') && bm.phone) {
-                              const parts = this.groupParticipants.get(bm.chatJid) || [];
-                              const matchedP = parts.find((p) =>
-                                String(p?.id || '').split('@')[0].split(':')[0] === bm.phone
-                              );
-                              if (matchedP?.id) {
-                                participantJid = matchedP.id;
-                              } else {
-                                participantJid =
-                                  bm.phone.length >= 14 && !bm.phone.startsWith('966')
-                                    ? `${bm.phone}@lid`
-                                    : `${bm.phone}@s.whatsapp.net`;
-                              }
-                            }
-                            origQuoted = {
-                              key: {
-                                remoteJid: bm.chatJid,
-                                fromMe: false,
-                                id: bm.messageId,
-                                ...(participantJid ? { participant: participantJid } : {})
-                              },
-                              message: { conversation: bm.text || 'طلب مركبة' }
-                            };
-                          }
-
-                          const sameChatQuoted = origQuoted && bm.chatJid === batch.chatJid ? origQuoted : inquiryRawMsg;
+                          const sameChatQuoted = this.resolveQuotedMessage(bm, batch.chatJid, inquiryRawMsg);
+                          const hasSameChatQuote = sameChatQuoted !== inquiryRawMsg;
 
                           if (isOlderThanMonth) {
                             const mentionPhones =
@@ -1032,10 +1169,9 @@ function createWhatsAppManager() {
                               { quotedMsg: inquiryRawMsg }
                             );
                             await new Promise((r) => setTimeout(r, 700));
-                            const msg2Text =
-                              origQuoted && bm.chatJid === batch.chatJid
-                                ? `@${normalizePhoneDigits(mentionPhones[0])} هذا طلبها — هل الطلب ساري؟`
-                                : `@${normalizePhoneDigits(mentionPhones[0])} هل هذا الطلب ساري؟ (بتاريخ ${bm.dateStr}):\n${bm.text}`;
+                            const msg2Text = hasSameChatQuote
+                              ? `@${normalizePhoneDigits(mentionPhones[0])} هذا طلبها — هل الطلب ساري؟`
+                              : `@${normalizePhoneDigits(mentionPhones[0])} هل هذا الطلب ساري؟ (بتاريخ ${bm.dateStr}):\n${bm.text}`;
                             const sent2 = await this.sendMessage(batch.chatJid, msg2Text, {
                               quotedMsg: sameChatQuoted,
                               mentionPhones
@@ -1049,10 +1185,9 @@ function createWhatsAppManager() {
                               quotedMsg: inquiryRawMsg
                             });
                             await new Promise((r) => setTimeout(r, 700));
-                            const msg2Text =
-                              origQuoted && bm.chatJid === batch.chatJid
-                                ? 'هذا طلبها 👆'
-                                : `هذا طلبها (${bm.dateStr}):\n${bm.text}`;
+                            const msg2Text = hasSameChatQuote
+                              ? 'هذا طلبها 👆'
+                              : `هذا طلبها (${bm.dateStr}):\n${bm.text}`;
                             const sent2 = await this.sendMessage(batch.chatJid, msg2Text, {
                               quotedMsg: sameChatQuoted
                             });
@@ -1139,8 +1274,10 @@ function createWhatsAppManager() {
                         chatJid: batch.chatJid,
                         senderName: batch.isGroup ? `${batch.chatName} — ${batch.senderName}` : batch.senderName,
                         phone: batch.phone,
-                        title: analysis.alertTitle || `متابعة: ${batch.chatName}`,
-                        reason: analysis.observationMessage || analysis.alertReason || analysis.intent,
+                        title: analysis.isClientDisputeOrProblem
+                          ? `⚠️ مشكلة في فرع ${analysis.branchName || batch.chatName}`
+                          : analysis.alertTitle || `متابعة: ${batch.chatName}`,
+                        reason: analysis.observationMessage || analysis.problemSummary || analysis.alertReason || analysis.intent,
                         branchName: analysis.branchName || batch.chatName || 'غير محدد',
                         urgency: analysis.urgency || 'متوسط',
                         suggestedReply: analysis.suggestedReply || '',
@@ -1148,6 +1285,26 @@ function createWhatsAppManager() {
                         resolved: false,
                         createdAt: now
                       });
+                    }
+
+                    // Immediate WhatsApp escalation to Manager when a client-center dispute or problem occurs in any group
+                    if (analysis.isClientDisputeOrProblem && this.sock && this.status === 'connected') {
+                      try {
+                        const fbSetDisp = await getManagerSettingsFromFirebase().catch(() => null);
+                        const mgrPhone = normalizePhoneDigits(fbSetDisp?.managerPhone || freshCfg.managerPhone || '');
+                        if (mgrPhone) {
+                          const branchLbl = analysis.branchName || batch.chatName || 'غير محدد';
+                          const reasonLbl = analysis.problemSummary || analysis.observationMessage || combinedText.slice(0, 180);
+                          const escalateText = [
+                            `⚠️ *تنبيه مشكلة في فرع (${branchLbl})*`,
+                            `• *القروب:* ${batch.chatName}`,
+                            `• *المرسل:* ${batch.senderName}`,
+                            `• *السبب:* ${reasonLbl}`
+                          ].join('\n');
+                          await this.sendMessage(mgrPhone, escalateText);
+                          this.addLog(`تم إرسال تنبيه مشكلة فوري لواتساب المدير (${branchLbl})`);
+                        }
+                      } catch {}
                     }
 
                     const isAlertNotice = Boolean(analysis.hasObservationOrAnomaly && analysis.observationMessage);

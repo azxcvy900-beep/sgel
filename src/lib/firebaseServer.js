@@ -987,3 +987,163 @@ export async function buildDailyManagerSummaryText({ nowMs = Date.now() } = {}) 
   parts.push('', '💬 _تقدر تسألني هنا مباشرة عن أي لوحة أو فرع أو طلب مفتوح._');
   return parts.join('\n');
 }
+
+const SERVICE_CATEGORIES = [
+  { id: 'tires', label: 'كفرات', re: /(كفر|كفرات|اطار|اطارات|تاير|ترصيص|ميزان|\btires?\b)/i },
+  { id: 'oil', label: 'تغيير زيت', re: /(زيت|غيار\s*زيت|تبديل\s*زيت|\boil\b)/i },
+  { id: 'battery', label: 'بطارية', re: /(بطاريه|بطاريات|\bbattery\b)/i },
+  { id: 'brakes', label: 'فحمات / فرامل', re: /(فحمات|قماش|اقمشه|هوبات|فرامل|\bbrakes?\b)/i },
+  { id: 'sparks', label: 'بواجي', re: /(بواجي|شمعات|\bsparks?\b)/i },
+  { id: 'ac', label: 'مكيف / فريون', re: /(مكيف|فريون|كمبروسر|\ba\/?c\b)/i },
+  { id: 'suspension', label: 'عضلات / مساعدات', re: /(?:^|\s)(مساعد|مساعدات|مقص|مقصات|اذرعه|جلب|عكس|عكوس|ركبه|الركبه)(?=\s|$)/i },
+  { id: 'belt', label: 'سيور', re: /(سير\s*مكينه|سيور|بكره|\bbelts?\b)/i },
+  { id: 'radiator', label: 'رديتر / تبريد', re: /(رديتر|اديتر|مويه\s*رديتر|طرمبه\s*ماء|\bradiator\b)/i },
+  { id: 'electrical', label: 'كهرباء / دينمو / سلف', re: /(دينمو|(?:^|\s)سلف(?=\s|$)|فيوز|ظفيره|\balternator\b|\bstarter\b)/i }
+];
+
+export function extractServiceCategories(text = '') {
+  const norm = String(text || '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/[ة]/g, 'ه')
+    .replace(/[ى]/g, 'ي');
+  return SERVICE_CATEGORIES.filter((cat) => cat.re.test(norm)).map((cat) => cat.id);
+}
+
+export function getServiceLabels(catIds = []) {
+  return catIds
+    .map((id) => SERVICE_CATEGORIES.find((c) => c.id === id)?.label || id)
+    .filter(Boolean);
+}
+
+/**
+ * Service-aware execution lookup for a vehicle within maxAgeDays (default 80).
+ * Ensures asking "هل غيرتم الكفرات؟" does NOT falsely confirm an earlier "تغيير زيت" record.
+ */
+export async function lookupVehicleExecutionByService({
+  plateNumber = '',
+  vinNumber = '',
+  requestedService = '',
+  queryText = '',
+  excludeMsgIds = [],
+  maxAgeDays = 80
+} = {}) {
+  const [vehiclesRaw, messagesRaw] = await Promise.all([
+    rtdbGet('vehicles'),
+    rtdbGet('messages')
+  ]);
+
+  const cutoff = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
+  const excludeSet = new Set(excludeMsgIds || []);
+  const msgById = new Map();
+  if (messagesRaw && typeof messagesRaw === 'object') {
+    for (const m of Object.values(messagesRaw)) {
+      if (m?.id) msgById.set(m.id, m);
+    }
+  }
+
+  const candidates = [];
+
+  if (vehiclesRaw && typeof vehiclesRaw === 'object') {
+    for (const v of Object.values(vehiclesRaw)) {
+      if (!v) continue;
+      if (excludeSet.has(v.messageId)) continue;
+      if (v.createdAt && v.createdAt < cutoff) continue;
+      if (!doesVehicleStrictlyMatch(v.plateNumber, v.vinNumber, plateNumber, vinNumber)) continue;
+
+      const msgRec = msgById.get(v.messageId);
+      const textDesc = [
+        ...(Array.isArray(v.partsChanged) ? v.partsChanged : []),
+        v.rawMessage || '',
+        msgRec?.analysis?.itemsSummary || ''
+      ]
+        .filter(Boolean)
+        .join(' • ');
+
+      candidates.push({
+        source: 'سجل صيانة',
+        messageId: v.messageId || '',
+        chatJid: v.chatJid || msgRec?.chatJid || '',
+        phone: msgRec?.phone || '',
+        quotedStub: msgRec?.quotedStub || null,
+        plateNumber: v.plateNumber || '',
+        vinNumber: v.vinNumber || '',
+        carModel: v.carModel || '',
+        odometerKm: v.odometerKm ?? null,
+        photoCount: v.photoCount || msgRec?.photoCount || 0,
+        summary: textDesc.slice(0, 180) || `${v.photoCount || 0} صور صيانة`,
+        categories: extractServiceCategories(textDesc),
+        ts: v.createdAt || 0
+      });
+    }
+  }
+
+  if (messagesRaw && typeof messagesRaw === 'object') {
+    for (const m of Object.values(messagesRaw)) {
+      if (!m || m.fromMe || excludeSet.has(m.id)) continue;
+      if (m.timestamp && m.timestamp < cutoff) continue;
+      if (candidates.some((c) => c.messageId === m.id)) continue;
+      if (!m.photoCount || m.photoCount === 0) continue;
+      if (m.analysis?.isOrderLookup || m.analysis?.isPreWorkInquiry || m.analysis?.isWorkOrderEmail) continue;
+
+      const mPlate = m.analysis?.plateNumber || '';
+      const mVin = m.analysis?.vinNumber || '';
+      if (!doesVehicleStrictlyMatch(mPlate, mVin, plateNumber, vinNumber)) continue;
+
+      const textDesc = [
+        ...(Array.isArray(m.analysis?.partsChanged) ? m.analysis.partsChanged : []),
+        m.text || '',
+        m.analysis?.itemsSummary || ''
+      ]
+        .filter(Boolean)
+        .join(' • ');
+
+      candidates.push({
+        source: 'رسالة وصور',
+        messageId: m.id,
+        chatJid: m.chatJid || '',
+        phone: m.phone || '',
+        quotedStub: m.quotedStub || null,
+        plateNumber: mPlate,
+        vinNumber: mVin,
+        carModel: m.analysis?.carModel || '',
+        odometerKm: m.analysis?.odometerKm ?? null,
+        photoCount: m.photoCount || 0,
+        summary: textDesc.slice(0, 180),
+        categories: extractServiceCategories(textDesc),
+        ts: m.timestamp || 0
+      });
+    }
+  }
+
+  candidates.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+
+  const askedCategories = extractServiceCategories(`${requestedService || ''} ${queryText || ''}`);
+  const askedLabel = getServiceLabels(askedCategories).join('، ') || requestedService || '';
+
+  const formatItem = (item) => ({
+    ...item,
+    daysAgo: item.ts ? Math.max(0, Math.round((Date.now() - item.ts) / (24 * 60 * 60 * 1000))) : 0,
+    dateStr: item.ts ? new Date(item.ts).toLocaleDateString('ar-SA') : '',
+    catLabels: getServiceLabels(item.categories).join('، ') || item.summary.slice(0, 60)
+  });
+
+  if (askedCategories.length === 0) {
+    const first = candidates[0] ? formatItem(candidates[0]) : null;
+    return {
+      foundExact: Boolean(first),
+      exactMatch: first,
+      otherExecutions: [],
+      askedLabel
+    };
+  }
+
+  const exactRaw = candidates.find((c) => askedCategories.some((cat) => c.categories.includes(cat)));
+  const othersRaw = candidates.filter((c) => c !== exactRaw).slice(0, 3);
+
+  return {
+    foundExact: Boolean(exactRaw),
+    exactMatch: exactRaw ? formatItem(exactRaw) : null,
+    otherExecutions: othersRaw.map(formatItem),
+    askedLabel
+  };
+}
