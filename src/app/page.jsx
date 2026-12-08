@@ -313,6 +313,19 @@ export default function WhatsAppMonitorDashboard() {
     oilMinKm: 6500
   });
   const [reportSending, setReportSending] = useState('');
+  const [branchSubTab, setBranchSubTab] = useState('summary'); // 'summary' | 'roles'
+  const [groupRolesConfig, setGroupRolesConfig] = useState({
+    dispatcherPhones: ['966539893200'],
+    dispatcherName: 'مسؤول الطلبات',
+    coordinatorPhones: [],
+    groups: {}
+  });
+  const [dispatcherPhonesInput, setDispatcherPhonesInput] = useState('0539893200');
+  const [coordinatorPhonesInput, setCoordinatorPhonesInput] = useState('');
+  const [waJoinedGroups, setWaJoinedGroups] = useState([]);
+  const [loadingWaGroups, setLoadingWaGroups] = useState(false);
+  const [savingGroupRoles, setSavingGroupRoles] = useState(false);
+  const [groupRolesSearch, setGroupRolesSearch] = useState('');
   const [newBranchName, setNewBranchName] = useState('');
   const [toast, setToast] = useState(null);
 
@@ -381,6 +394,127 @@ export default function WhatsAppMonitorDashboard() {
     } catch {}
   };
 
+  const loadGroupRoles = async () => {
+    try {
+      const res = await fetch('/api/group-roles', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.ok && data.config) {
+          setGroupRolesConfig(data.config);
+          setDispatcherPhonesInput((data.config.dispatcherPhones || []).join(', '));
+          setCoordinatorPhonesInput((data.config.coordinatorPhones || []).join(', '));
+        }
+      }
+    } catch {}
+  };
+
+  const handleFetchWaGroups = async () => {
+    setLoadingWaGroups(true);
+    try {
+      const res = await fetch('/api/whatsapp/groups', { cache: 'no-store' });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        showToast('error', data.error || 'تعذر جلب القروبات — تأكد من اتصال واتساب محلياً');
+        return;
+      }
+      const list = Array.isArray(data.groups) ? data.groups : [];
+      setWaJoinedGroups(list);
+      setGroupRolesConfig((prev) => {
+        const nextGroups = { ...(prev.groups || {}) };
+        for (const g of list) {
+          if (!nextGroups[g.jid]) {
+            nextGroups[g.jid] = {
+              jid: g.jid,
+              name: g.name || g.jid,
+              city: g.name || '',
+              supervisors: [
+                { name: '', phone: '' },
+                { name: '', phone: '' }
+              ],
+              requireThreePhotos: true,
+              fridayReportEnabled: true,
+              customNote: ''
+            };
+          } else if (!nextGroups[g.jid].name && g.name) {
+            nextGroups[g.jid] = { ...nextGroups[g.jid], name: g.name };
+          }
+        }
+        return { ...prev, groups: nextGroups };
+      });
+      showToast('success', `تم جلب ${list.length} قروب من واتساب بنجاح`);
+    } catch {
+      showToast('error', 'تعذر الاتصال بالسيرفر المحلي لجلب القروبات');
+    } finally {
+      setLoadingWaGroups(false);
+    }
+  };
+
+  const updateGroupRoleField = (jid, patch) => {
+    setGroupRolesConfig((prev) => ({
+      ...prev,
+      groups: {
+        ...(prev.groups || {}),
+        [jid]: {
+          ...(prev.groups?.[jid] || {
+            jid,
+            name: jid,
+            city: '',
+            supervisors: [{ name: '', phone: '' }, { name: '', phone: '' }],
+            requireThreePhotos: true,
+            fridayReportEnabled: true,
+            customNote: ''
+          }),
+          ...patch
+        }
+      }
+    }));
+  };
+
+  const updateGroupSupervisor = (jid, idx, field, value) => {
+    const curr = groupRolesConfig.groups?.[jid]?.supervisors || [];
+    const nextSups = [
+      { name: curr[0]?.name || '', phone: curr[0]?.phone || '' },
+      { name: curr[1]?.name || '', phone: curr[1]?.phone || '' }
+    ];
+    nextSups[idx] = { ...nextSups[idx], [field]: value };
+    updateGroupRoleField(jid, { supervisors: nextSups });
+  };
+
+  const handleSaveGroupRoles = async (e) => {
+    if (e) e.preventDefault();
+    setSavingGroupRoles(true);
+    try {
+      const splitPhones = (str) =>
+        String(str || '')
+          .split(/[\s,،\n]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+      const payload = {
+        ...groupRolesConfig,
+        dispatcherPhones: splitPhones(dispatcherPhonesInput),
+        coordinatorPhones: splitPhones(coordinatorPhonesInput)
+      };
+      const res = await fetch('/api/group-roles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setGroupRolesConfig(data.config);
+        setDispatcherPhonesInput((data.config.dispatcherPhones || []).join(', '));
+        setCoordinatorPhonesInput((data.config.coordinatorPhones || []).join(', '));
+        showToast('success', 'تم حفظ أدوار القروبات وصلاحيات الأطراف الثلاثة بنجاح');
+      } else {
+        showToast('error', data.error || 'فشل حفظ أدوار القروبات');
+      }
+    } catch {
+      showToast('error', 'تعذر حفظ أدوار القروبات');
+    } finally {
+      setSavingGroupRoles(false);
+    }
+  };
+
   const pollWhatsAppStatus = async () => {
     try {
       const res = await fetch('/api/whatsapp/status', { cache: 'no-store' });
@@ -393,6 +527,7 @@ export default function WhatsAppMonitorDashboard() {
 
   useEffect(() => {
     loadSettings();
+    loadGroupRoles();
     pollWhatsAppStatus();
     const timer = setInterval(pollWhatsAppStatus, 3000);
     return () => clearInterval(timer);
@@ -1038,9 +1173,9 @@ export default function WhatsAppMonitorDashboard() {
     },
     {
       id: 'branches',
-      label: 'الشركات والفروع',
+      label: 'القروبات والأدوار',
       icon: Building2,
-      badge: branches.length,
+      badge: Object.keys(groupRolesConfig.groups || {}).length || branches.length,
       badgeTone: 'neutral'
     },
     {
@@ -2100,16 +2235,39 @@ export default function WhatsAppMonitorDashboard() {
           </div>
         )}
 
-        {/* VIEW 4: COMPANIES & BRANCHES */}
+        {/* VIEW 4: COMPANIES, BRANCHES & 3-PARTY GROUP ROLES */}
         {activeTab === 'branches' && (
           <div className="p-4 sm:p-6 max-w-6xl w-full mx-auto space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">الشركات والفروع</h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">إدارة القروبات والشركات التي يوزع جمناي السجلات عليها</p>
+                <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">القروبات والفروع والأدوار</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  إدارة مدن القروبات ومسؤولي الورش ومنسق الطلبات وفريقكم الإداري
+                </p>
+              </div>
+              <div className="inline-flex bg-slate-200/70 dark:bg-slate-800 p-1 rounded-xl gap-1">
+                {[
+                  { id: 'summary', label: `ملخص الفروع (${branchSummaries.length})` },
+                  { id: 'roles', label: `أدوار القروبات (${Object.keys(groupRolesConfig.groups || {}).length})` }
+                ].map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setBranchSubTab(t.id)}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${
+                      branchSubTab === t.id
+                        ? 'bg-white dark:bg-[#111827] text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
               </div>
             </div>
 
+            {branchSubTab === 'summary' && (
+              <>
             <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-3 flex flex-wrap gap-2 shadow-sm">
               <input
                 type="text"
@@ -2180,6 +2338,219 @@ export default function WhatsAppMonitorDashboard() {
                 </div>
               ))}
             </div>
+              </>
+            )}
+
+            {branchSubTab === 'roles' && (
+              <form onSubmit={handleSaveGroupRoles} className="space-y-4">
+                <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3 shadow-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                      الأطراف الرئيسية (العامة على جميع القروبات)
+                    </h3>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={handleFetchWaGroups}
+                        disabled={loadingWaGroups}
+                        className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${loadingWaGroups ? 'animate-spin' : ''}`} />
+                        <span>{loadingWaGroups ? 'يجلب القروبات...' : 'جلب قروبات واتساب'}</span>
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={savingGroupRoles}
+                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold"
+                      >
+                        {savingGroupRoles ? 'يحفظ...' : 'حفظ الأدوار والصلاحيات'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-1.5">
+                      <label className="block text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                        الطرف 3: مسؤول ومنسق الطلبات (مرسل الإيميلات)
+                      </label>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        الذي يُمنشن عند الاستفسار عن طلب قديم أو مفقود، وتبقى رسائله النصية صامتة.
+                      </p>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        placeholder="0539893200"
+                        value={dispatcherPhonesInput}
+                        onChange={(e) => setDispatcherPhonesInput(e.target.value)}
+                        className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-xs outline-none focus:border-emerald-500"
+                      />
+                    </div>
+
+                    <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-1.5">
+                      <label className="block text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                        الطرف 2: أرقام فريقكم (المنسقون / الإدارة)
+                      </label>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        رسائلكم النصية الإدارية في القروبات تمر بصمت بدون مطالبتكم بالصور (افصل بين الأرقام بفاصلة).
+                      </p>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        placeholder="05xxxxxxxx, 05xxxxxxxx"
+                        value={coordinatorPhonesInput}
+                        onChange={(e) => setCoordinatorPhonesInput(e.target.value)}
+                        className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-xs outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="relative flex-1 min-w-[220px]">
+                    <Search className="w-4 h-4 text-slate-400 absolute right-3 top-2.5" />
+                    <input
+                      type="text"
+                      placeholder="ابحث باسم القروب أو المدينة..."
+                      value={groupRolesSearch}
+                      onChange={(e) => setGroupRolesSearch(e.target.value)}
+                      className="w-full bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl pr-9 pl-3 py-2 text-xs outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                {Object.keys(groupRolesConfig.groups || {}).length === 0 ? (
+                  <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center space-y-2 shadow-sm">
+                    <Building2 className="w-9 h-9 text-slate-300 dark:text-slate-600 mx-auto" />
+                    <p className="text-sm font-bold text-slate-700 dark:text-slate-200">لم تُضف قروبات بعد</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      اضغط زر &quot;جلب قروبات واتساب&quot; بالأعلى ليتم سحب كل القروبات الـ 19 تلقائياً وتحديد مدينة ومسؤولي كل قروب.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {Object.values(groupRolesConfig.groups || {})
+                      .filter((g) => {
+                        const q = groupRolesSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return `${g.name || ''} ${g.city || ''} ${g.customNote || ''}`.toLowerCase().includes(q);
+                      })
+                      .map((grp) => {
+                        const waInfo = waJoinedGroups.find((w) => w.jid === grp.jid);
+                        const sup0 = grp.supervisors?.[0] || { name: '', phone: '' };
+                        const sup1 = grp.supervisors?.[1] || { name: '', phone: '' };
+                        const listId = `parts_${grp.jid.replace(/[^a-zA-Z0-9]/g, '_')}`;
+                        return (
+                          <div
+                            key={grp.jid}
+                            className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3 shadow-sm"
+                          >
+                            {waInfo?.participants?.length > 0 && (
+                              <datalist id={listId}>
+                                {waInfo.participants
+                                  .filter((p) => p.phone)
+                                  .map((p) => (
+                                    <option key={p.id || p.phone} value={p.phone}>
+                                      {p.isAdmin ? `${p.phone} (مشرف)` : p.phone}
+                                    </option>
+                                  ))}
+                              </datalist>
+                            )}
+
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                                  {grp.name || grp.jid}
+                                </h4>
+                                <p className="text-[10px] font-mono text-slate-400" dir="ltr">{grp.jid}</p>
+                              </div>
+                              {waInfo && (
+                                <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                                  {waInfo.participantCount} عضو
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
+                              <input
+                                type="text"
+                                placeholder="المدينة / المنطقة"
+                                value={grp.city || ''}
+                                onChange={(e) => updateGroupRoleField(grp.jid, { city: e.target.value })}
+                                className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-emerald-500"
+                              />
+                              <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={grp.requireThreePhotos !== false}
+                                  onChange={(e) => updateGroupRoleField(grp.jid, { requireThreePhotos: e.target.checked })}
+                                  className="w-3.5 h-3.5 accent-emerald-600"
+                                />
+                                <span>إلزام الصور الثلاث</span>
+                              </label>
+                              <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={grp.fridayReportEnabled !== false}
+                                  onChange={(e) => updateGroupRoleField(grp.jid, { fridayReportEnabled: e.target.checked })}
+                                  className="w-3.5 h-3.5 accent-amber-500"
+                                />
+                                <span>تقرير الجمعة</span>
+                              </label>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2">
+                              <div className="space-y-1">
+                                <input
+                                  type="text"
+                                  placeholder="اسم المسؤول 1"
+                                  value={sup0.name}
+                                  onChange={(e) => updateGroupSupervisor(grp.jid, 0, 'name', e.target.value)}
+                                  className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs outline-none"
+                                />
+                                <input
+                                  type="text"
+                                  dir="ltr"
+                                  list={waInfo?.participants?.length > 0 ? listId : undefined}
+                                  placeholder="جوال المسؤول 1"
+                                  value={sup0.phone}
+                                  onChange={(e) => updateGroupSupervisor(grp.jid, 0, 'phone', e.target.value)}
+                                  className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs outline-none"
+                                />
+                              </div>
+                              <div className="space-y-1">
+                                <input
+                                  type="text"
+                                  placeholder="اسم المسؤول 2 (اختياري)"
+                                  value={sup1.name}
+                                  onChange={(e) => updateGroupSupervisor(grp.jid, 1, 'name', e.target.value)}
+                                  className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs outline-none"
+                                />
+                                <input
+                                  type="text"
+                                  dir="ltr"
+                                  list={waInfo?.participants?.length > 0 ? listId : undefined}
+                                  placeholder="جوال المسؤول 2"
+                                  value={sup1.phone}
+                                  onChange={(e) => updateGroupSupervisor(grp.jid, 1, 'phone', e.target.value)}
+                                  className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs outline-none"
+                                />
+                              </div>
+                            </div>
+
+                            <input
+                              type="text"
+                              placeholder="شرط خاص بهذا القروب (اختياري)..."
+                              value={grp.customNote || ''}
+                              onChange={(e) => updateGroupRoleField(grp.jid, { customNote: e.target.value })}
+                              className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-emerald-500"
+                            />
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
+              </form>
+            )}
           </div>
         )}
 

@@ -127,6 +127,7 @@ export async function analyzeMessageWithGemini({
   recentMessages = [],
   rulesContext = null,
   vehicleHistory = [],
+  groupContext = null,
   apiKey = ''
 }) {
   const branchList = Array.isArray(branches) && branches.length > 0 ? branches : DEFAULT_BRANCHES;
@@ -136,6 +137,26 @@ export async function analyzeMessageWithGemini({
     .filter(Boolean);
 
   const rulesBlock = formatRulesForPrompt(rulesContext);
+  const dispatcherPhoneLabel = groupContext?.dispatcherPhones?.[0] || '0539893200';
+  const groupRulesBlock = groupContext
+    ? `\nإعدادات القروب والأطراف الثلاثة لهذا القروب:
+- المدينة / المنطقة: ${groupContext.city || chatName || 'غير محددة'}
+- صفة المرسل الحالي: ${
+        groupContext.senderRole === 'dispatcher'
+          ? 'مسؤول ومنسق الطلبات (مرسل الإيميلات — رسائله النصية طلبات/توجيهات صامتة ولا يُطلب منه صور)'
+          : groupContext.senderRole === 'coordinator'
+          ? 'من فريق المنسقين/الإدارة (رسائله النصية بدون صور إدارية صامتة، أما إذا رفع صور سيارة فتُفحص كالمعتاد)'
+          : groupContext.senderRole === 'group_supervisor'
+          ? 'مسؤول الورشة/الفرع في هذا القروب (تُفحص معاملاته المصورة وصوره الثلاث والنص مثل العمال تماماً)'
+          : 'فني / عامل صيانة'
+      }
+- رقم مسؤول الطلبات المعتمد للاستفسارات: ${dispatcherPhoneLabel}
+- شرط الصور الثلاث لهذا القروب: ${
+        groupContext.requireThreePhotos === false
+          ? 'مستثنى من إلزامية الصور الثلاث الكاملة (لا تطلب النواقص إلا إذا نص الشرط الخاص على صورة محددة)'
+          : 'مفعّل (صورة الاستمارة + صورة العداد الكلي + صورة القطع + النص التوضيحي)'
+      }${groupContext.customNote ? `\n- شرط خاص إضافي لهذا القروب: ${groupContext.customNote}` : ''}`
+    : '';
 
   const recentVehiclesBlock = Array.isArray(vehicleHistory) && vehicleHistory.length > 0
     ? `\nسجل أحدث السيارات التي تم فحصها مسبقاً (لمقارنة العداد وتكرار القطع والشركة):\n${vehicleHistory
@@ -153,7 +174,7 @@ export async function analyzeMessageWithGemini({
 
   const systemPrompt = `أنت "رقيب الصيانة الذكي" (مساعد Gemini الشخصي الخاص بصاحب العمل) لمراقبة عدة قروبات واتساب لشركات وصيانة السيارات، وتحليل الصور والنصوص.
 
-${rulesBlock}
+${rulesBlock}${groupRulesBlock}
 
 مهامك الأساسية عند فحص أي رسالة واردة (نص + صور مرفقة إن وجدت):
 1. افحص جميع الصور المرفقة بدقة فائقة:
@@ -175,7 +196,7 @@ ${rulesBlock}
    - **استفسار عن وجود طلب (isOrderLookup: true):** رسالة مثل ("هل لهذه المركبة طلب؟" أو "هل في طلب؟" أو "هل له طلب؟" مع صورة لوحة/استمارة أو رقم لوحة).
 6. **الرد التلقائي على المرسل أو المنشن في واتساب (shouldAutoReplyOnWhatsApp و mentionPhones):**
    - **أولاً (isWorkOrderEmail: true):** اجعل shouldAutoReplyOnWhatsApp: false دائماً!
-   - **ثانياً (isOrderLookup: true):** فعّل الرد والمنشن للمسؤول (0539893200).
+   - **ثانياً (isOrderLookup: true):** فعّل الرد والمنشن لمسؤول الطلبات (${dispatcherPhoneLabel}).
    - **ثالثاً (تقرير فني فيه نقص صور/بيانات أو عدم وضوح اللوحة أو عداد رحلات):** فعّل shouldAutoReplyOnWhatsApp: true واكتب في suggestedReply طلب استكمال الناقص.
 
 أرجع JSON فقط بهذا الشكل الدقيق بدون أي نص إضافي:
@@ -355,6 +376,26 @@ export async function chatWithGeminiMonitor({
   apiKey = ''
 }) {
   const rulesBlock = formatRulesForPrompt(rulesContext);
+  const dispatcherPhoneLabel = groupContext?.dispatcherPhones?.[0] || '0539893200';
+  const groupRulesBlock = groupContext
+    ? `\nإعدادات القروب والأطراف الثلاثة لهذا القروب:
+- المدينة / المنطقة: ${groupContext.city || chatName || 'غير محددة'}
+- صفة المرسل الحالي: ${
+        groupContext.senderRole === 'dispatcher'
+          ? 'مسؤول ومنسق الطلبات (مرسل الإيميلات — رسائله النصية طلبات/توجيهات صامتة ولا يُطلب منه صور)'
+          : groupContext.senderRole === 'coordinator'
+          ? 'من فريق المنسقين/الإدارة (رسائله النصية بدون صور إدارية صامتة، أما إذا رفع صور سيارة فتُفحص كالمعتاد)'
+          : groupContext.senderRole === 'group_supervisor'
+          ? 'مسؤول الورشة/الفرع في هذا القروب (تُفحص معاملاته المصورة وصوره الثلاث والنص مثل العمال تماماً)'
+          : 'فني / عامل صيانة'
+      }
+- رقم مسؤول الطلبات المعتمد للاستفسارات: ${dispatcherPhoneLabel}
+- شرط الصور الثلاث لهذا القروب: ${
+        groupContext.requireThreePhotos === false
+          ? 'مستثنى من إلزامية الصور الثلاث الكاملة (لا تطلب النواقص إلا إذا نص الشرط الخاص على صورة محددة)'
+          : 'مفعّل (صورة الاستمارة + صورة العداد الكلي + صورة القطع + النص التوضيحي)'
+      }${groupContext.customNote ? `\n- شرط خاص إضافي لهذا القروب: ${groupContext.customNote}` : ''}`
+    : '';
 
   const matchedBlock =
     matchedHistory &&

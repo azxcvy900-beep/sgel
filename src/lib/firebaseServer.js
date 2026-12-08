@@ -619,6 +619,84 @@ export async function patchSchedulerStateInFirebase(patch) {
   return patchFirebaseNode('schedulerState', patch);
 }
 
+const DEFAULT_GROUP_ROLES_CONFIG = {
+  dispatcherPhones: ['966539893200'],
+  dispatcherName: 'مسؤول الطلبات',
+  coordinatorPhones: [],
+  groups: {}
+};
+
+function normalizeRolePhone(raw) {
+  const digits = String(raw || '')
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[^\d]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('05') && digits.length === 10) return `966${digits.slice(1)}`;
+  if (digits.startsWith('5') && digits.length === 9) return `966${digits}`;
+  return digits;
+}
+
+export async function getGroupRolesConfigFromFirebase() {
+  const data = await rtdbGet('groupRoles');
+  if (!data || typeof data !== 'object') {
+    return { ...DEFAULT_GROUP_ROLES_CONFIG, groups: {} };
+  }
+  const dispatcherPhones = Array.isArray(data.dispatcherPhones) && data.dispatcherPhones.length > 0
+    ? data.dispatcherPhones.map(normalizeRolePhone).filter(Boolean)
+    : [...DEFAULT_GROUP_ROLES_CONFIG.dispatcherPhones];
+  const coordinatorPhones = Array.isArray(data.coordinatorPhones)
+    ? data.coordinatorPhones.map(normalizeRolePhone).filter(Boolean)
+    : [];
+  const groups = data.groups && typeof data.groups === 'object' ? data.groups : {};
+  return {
+    dispatcherPhones,
+    dispatcherName: data.dispatcherName || 'مسؤول الطلبات',
+    coordinatorPhones,
+    groups,
+    updatedAt: data.updatedAt || null
+  };
+}
+
+export async function saveGroupRolesConfigToFirebase(config) {
+  const cleanGroups = {};
+  const rawGroups = config?.groups && typeof config.groups === 'object' ? config.groups : {};
+  for (const [jid, g] of Object.entries(rawGroups)) {
+    if (!jid || !g) continue;
+    cleanGroups[jid] = {
+      jid,
+      name: String(g.name || '').trim(),
+      city: String(g.city || '').trim(),
+      supervisors: Array.isArray(g.supervisors)
+        ? g.supervisors
+            .filter((s) => s && (s.name || s.phone))
+            .slice(0, 2)
+            .map((s) => ({
+              name: String(s.name || '').trim(),
+              phone: normalizeRolePhone(s.phone || '')
+            }))
+        : [],
+      requireThreePhotos: g.requireThreePhotos !== false,
+      fridayReportEnabled: g.fridayReportEnabled !== false,
+      customNote: String(g.customNote || '').trim()
+    };
+  }
+
+  const payload = {
+    dispatcherPhones: Array.isArray(config?.dispatcherPhones) && config.dispatcherPhones.length > 0
+      ? config.dispatcherPhones.map(normalizeRolePhone).filter(Boolean)
+      : [...DEFAULT_GROUP_ROLES_CONFIG.dispatcherPhones],
+    dispatcherName: String(config?.dispatcherName || 'مسؤول الطلبات').trim(),
+    coordinatorPhones: Array.isArray(config?.coordinatorPhones)
+      ? config.coordinatorPhones.map(normalizeRolePhone).filter(Boolean)
+      : [],
+    groups: cleanGroups,
+    updatedAt: Date.now()
+  };
+
+  await rtdbPut('groupRoles', payload);
+  return payload;
+}
+
 function getRiyadhDateKey(ts = Date.now()) {
   try {
     return new Intl.DateTimeFormat('en-CA', {
@@ -815,7 +893,10 @@ export async function auditVehicleHistoryInFirebase({
  * Returns open (uncompleted) orders grouped per WhatsApp group JID for Friday reminders.
  */
 export async function getOpenOrdersGroupedByChat({ maxAgeDays = 80 } = {}) {
-  const ordersRaw = await rtdbGet('orders');
+  const [ordersRaw, rolesCfg] = await Promise.all([
+    rtdbGet('orders'),
+    getGroupRolesConfigFromFirebase().catch(() => ({ groups: {} }))
+  ]);
   if (!ordersRaw || typeof ordersRaw !== 'object') return [];
 
   const nowMs = Date.now();
@@ -824,13 +905,15 @@ export async function getOpenOrdersGroupedByChat({ maxAgeDays = 80 } = {}) {
 
   for (const ord of Object.values(ordersRaw)) {
     if (!ord || !ord.chatJid || !String(ord.chatJid).endsWith('@g.us')) continue;
+    const grpRule = rolesCfg?.groups?.[ord.chatJid];
+    if (grpRule && grpRule.fridayReportEnabled === false) continue;
     if (ord.status === 'مكتمل' || ord.status === 'مغلق') continue;
     if (ord.createdAt && ord.createdAt < cutoff) continue;
 
     if (!byChat.has(ord.chatJid)) {
       byChat.set(ord.chatJid, {
         chatJid: ord.chatJid,
-        branchName: ord.branchName || ord.customerName || 'القروب',
+        branchName: grpRule?.city || grpRule?.name || ord.branchName || ord.customerName || 'القروب',
         orders: []
       });
     }

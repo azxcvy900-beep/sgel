@@ -29,6 +29,7 @@ import {
   getOpenOrdersGroupedByChat,
   buildDailyManagerSummaryText,
   getManagerSettingsFromFirebase,
+  getGroupRolesConfigFromFirebase,
   getSchedulerStateFromFirebase,
   patchSchedulerStateInFirebase
 } from './src/lib/firebaseServer.js';
@@ -176,6 +177,35 @@ function createWhatsAppManager() {
         messages: this.messages,
         logs: this.logs
       };
+    },
+
+    async getJoinedGroups() {
+      if (!this.sock || this.status !== 'connected') return [];
+      const dict = await this.sock.groupFetchAllParticipating();
+      const out = [];
+      for (const [jid, meta] of Object.entries(dict || {})) {
+        if (!jid.endsWith('@g.us')) continue;
+        const name = meta?.subject || jid;
+        this.groupNames.set(jid, name);
+        if (Array.isArray(meta?.participants)) {
+          this.groupParticipants.set(jid, meta.participants);
+        }
+        const participants = (meta?.participants || []).map((p) => {
+          const rawPhone = p?.phoneNumber || p?.jid || p?.id || '';
+          return {
+            id: p?.id || '',
+            phone: normalizePhoneDigits(String(rawPhone).split('@')[0].split(':')[0]),
+            isAdmin: p?.admin === 'admin' || p?.admin === 'superadmin'
+          };
+        });
+        out.push({
+          jid,
+          name,
+          participantCount: participants.length,
+          participants
+        });
+      }
+      return out.sort((a, b) => a.name.localeCompare(b.name, 'ar'));
     },
 
     async connect() {
@@ -662,16 +692,66 @@ function createWhatsAppManager() {
                       .then(async () => {
                         try {
                     const freshCfg = readAppConfig();
-                    const [fbBranches, rulesContext, vehicleHistory] = await Promise.all([
+                    const [fbBranches, rulesContext, vehicleHistory, groupRolesCfg] = await Promise.all([
                       getBranchesFromFirebase(),
                       getRulesContextFromFirebase(),
-                      getRecentVehicleRecordsFromFirebase(25)
+                      getRecentVehicleRecordsFromFirebase(25),
+                      getGroupRolesConfigFromFirebase().catch(() => null)
                     ]);
                     const combinedText = batch.texts.join('\n').trim();
                     const recent = this.messages
                       .filter((m) => m.chatJid === batch.chatJid && !batch.msgIds.includes(m.id))
                       .slice(0, 5)
                       .reverse();
+
+                    // Identify sender's role among the 3 parties (dispatcher, coordinator, group_supervisor, technician)
+                    const groupRule = groupRolesCfg?.groups?.[batch.chatJid] || null;
+                    const groupParts = this.groupParticipants.get(batch.chatJid) || [];
+                    const rawSenderTokens = [
+                      batch.phone,
+                      ...(batch.rawMsgs || []).flatMap((rm) => [
+                        rm?.key?.participant,
+                        rm?.key?.senderPn,
+                        rm?.key?.remoteJidAlt
+                      ])
+                    ]
+                      .filter(Boolean)
+                      .map((x) => normalizePhoneDigits(String(x).split('@')[0].split(':')[0]))
+                      .filter(Boolean);
+                    for (const tok of [...rawSenderTokens]) {
+                      const matchedP = groupParts.find(
+                        (p) => normalizePhoneDigits(String(p?.id || '').split('@')[0].split(':')[0]) === tok
+                      );
+                      if (matchedP?.phoneNumber || matchedP?.jid) {
+                        rawSenderTokens.push(
+                          normalizePhoneDigits(String(matchedP.phoneNumber || matchedP.jid).split('@')[0].split(':')[0])
+                        );
+                      }
+                    }
+                    const senderDigitSet = new Set(rawSenderTokens);
+                    const dispatcherPhones = (groupRolesCfg?.dispatcherPhones || ['966539893200']).map(normalizePhoneDigits).filter(Boolean);
+                    const coordinatorPhones = (groupRolesCfg?.coordinatorPhones || []).map(normalizePhoneDigits).filter(Boolean);
+                    const supervisorPhones = (groupRule?.supervisors || []).map((s) => normalizePhoneDigits(s?.phone)).filter(Boolean);
+
+                    let senderRole = 'technician';
+                    if (dispatcherPhones.some((p) => senderDigitSet.has(p))) {
+                      senderRole = 'dispatcher';
+                    } else if (coordinatorPhones.some((p) => senderDigitSet.has(p))) {
+                      senderRole = 'coordinator';
+                    } else if (supervisorPhones.some((p) => senderDigitSet.has(p))) {
+                      senderRole = 'group_supervisor';
+                    }
+                    const activeDispatcherPhone = dispatcherPhones[0] || '966539893200';
+                    const groupContext = batch.isGroup
+                      ? {
+                          city: groupRule?.city || '',
+                          supervisors: groupRule?.supervisors || [],
+                          requireThreePhotos: groupRule?.requireThreePhotos !== false,
+                          customNote: groupRule?.customNote || '',
+                          senderRole,
+                          dispatcherPhones: [activeDispatcherPhone]
+                        }
+                      : null;
 
                     const analysis = await analyzeMessageWithGemini({
                       messageText: combinedText,
@@ -684,12 +764,29 @@ function createWhatsAppManager() {
                       recentMessages: recent,
                       rulesContext,
                       vehicleHistory,
+                      groupContext,
                       apiKey: freshCfg.geminiApiKey
                     });
 
+                    if (groupRule?.city && (!analysis.branchName || analysis.branchName === 'غير محدد' || analysis.branchName === batch.chatName)) {
+                      analysis.branchName = groupRule.city;
+                    }
+
+                    // Silent coordination rule: text-only non-lookup messages from dispatcher or your coordination team stay silent
+                    if (
+                      batch.images.length === 0 &&
+                      !analysis.isOrderLookup &&
+                      (senderRole === 'dispatcher' || senderRole === 'coordinator')
+                    ) {
+                      analysis.shouldAutoReplyOnWhatsApp = false;
+                      analysis.missingItems = [];
+                      analysis.hasObservationOrAnomaly = false;
+                      analysis.needsAlert = false;
+                    }
+
                     const primaryId = batch.msgIds[batch.msgIds.length - 1];
 
-                    // 2-Step Lookup across last 90 days if technician asked "هل له طلب" or sent plate/VIN lookup
+                    // 2-Step Lookup across last 80 days if technician/supervisor asked "هل له طلب" or sent plate/VIN lookup
                     let priorLookup = { found: false, summaryText: '', bestMatch: null };
                     if (analysis.isOrderLookup && (analysis.plateNumber || analysis.vinNumber || combinedText)) {
                       priorLookup = await lookupPriorVehicleRequestSummary({
@@ -709,8 +806,7 @@ function createWhatsAppManager() {
                       if (priorLookup.found && priorLookup.bestMatch) {
                         const bm = priorLookup.bestMatch;
                         const isOlderThanMonth = (bm.daysAgo || 0) >= 30;
-                        const mentionPhones =
-                          analysis.mentionPhones?.length > 0 ? analysis.mentionPhones : ['0539893200'];
+                        const mentionPhones = [activeDispatcherPhone];
                         if (isOlderThanMonth) {
                           analysis.mentionPhones = mentionPhones;
                         }
@@ -725,11 +821,10 @@ function createWhatsAppManager() {
                           ? `طلب قديم (${bm.daysAgo} يوم) — بانتظار تأكيد السريان`
                           : `طلب ساري موجود (${analysis.plateNumber || analysis.vinNumber || batch.chatName})`;
                         analysis.observationMessage = isOlderThanMonth
-                          ? `تم العثور على طلب قديم منذ ${bm.daysAgo} يوماً (أكثر من شهر)، وتمت الإشارة للمسؤول للتأكد هل الطلب ساري:\n${priorLookup.summaryText}`
+                          ? `تم العثور على طلب قديم منذ ${bm.daysAgo} يوماً (أكثر من شهر)، وتمت الإشارة لمسؤول الطلبات للتأكد هل الطلب ساري:\n${priorLookup.summaryText}`
                           : `تم العثور على طلب حديث للمركبة (منذ ${bm.daysAgo} يوم — أقل من شهر):\n${priorLookup.summaryText}`;
                       } else {
-                        const mentionPhones =
-                          analysis.mentionPhones?.length > 0 ? analysis.mentionPhones : ['0539893200'];
+                        const mentionPhones = [activeDispatcherPhone];
                         analysis.mentionPhones = mentionPhones;
                         const mentionTag = `@${normalizePhoneDigits(mentionPhones[0])} `;
                         const unclearPlate = !analysis.plateNumber && !analysis.vinNumber;
@@ -739,10 +834,10 @@ function createWhatsAppManager() {
                         analysis.shouldAutoReplyOnWhatsApp = true;
                         analysis.hasObservationOrAnomaly = true;
                         analysis.observationSeverity = 'warning';
-                        analysis.alertTitle = `بانتظار رد المسؤول (${analysis.plateNumber || analysis.vinNumber || batch.chatName})`;
+                        analysis.alertTitle = `بانتظار رد مسؤول الطلبات (${analysis.plateNumber || analysis.vinNumber || batch.chatName})`;
                         analysis.observationMessage = unclearPlate
-                          ? `لم تتضح اللوحة في الصورة المرفقة — تم توجيه الاستفسار للمسؤول في القروب.`
-                          : `لم يُعثر على إيميل/طلب مسجل للمركبة — تم إبلاغ الفني بالانتظار والإشارة لمدير الصيانة.`;
+                          ? `لم تتضح اللوحة في الصورة المرفقة — تم توجيه الاستفسار لمسؤول الطلبات في القروب.`
+                          : `لم يُعثر على إيميل/طلب مسجل للمركبة — تم إبلاغ السائل بالانتظار والإشارة لمسؤول الطلبات.`;
                       }
                     }
 
@@ -930,7 +1025,7 @@ function createWhatsAppManager() {
 
                           if (isOlderThanMonth) {
                             const mentionPhones =
-                              analysis.mentionPhones?.length > 0 ? analysis.mentionPhones : ['0539893200'];
+                              analysis.mentionPhones?.length > 0 ? analysis.mentionPhones : [activeDispatcherPhone];
                             const sent1 = await this.sendMessage(
                               batch.chatJid,
                               `نعم ✅ (طلب قديم منذ ${bm.daysAgo} يوم)`,
