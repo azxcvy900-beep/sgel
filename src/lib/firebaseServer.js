@@ -13,7 +13,7 @@ export const DEFAULT_BUSINESS_RULES = [
     id: 'rule_odometer_check',
     title: 'تدقيق عداد الكيلومترات وتكرار القطع',
     detail:
-      'إذا كانت قراءة عداد الكيلومترات أقل من القراءة المسجلة سابقاً لنفس السيارة، أو غير واضحة، أو تكرر تغيير نفس القطعة خلال مدة قصيرة، أرسل تنبيهاً في الدردشة الخاصة فوراً.',
+      'إذا كانت قراءة عداد الكيلومترات أقل من القراءة المسجلة سابقاً لنفس السيارة، أو تغير الزيت قبل قطع مسافة 6,500 - 7,000 كم عن آخر تغيير زيت، أو تكررت قطعة غير استهلاكية خلال مدة قصيرة، أرسل تنبيهاً للمدير فوراً. (تغيير الزيت خلال أسبوع طبيعي تماماً إذا كان فرق العداد 6,500 كم فأكثر).',
     active: true,
     createdAt: 1700000000001
   }
@@ -177,6 +177,7 @@ export async function getRecentMessagesFromFirebase(limit = 100) {
 
 function normalizePlateCompact(str) {
   return String(str || '')
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
     .toUpperCase()
     .replace(/[أإآ]/g, 'ا')
     .replace(/[ة]/g, 'ه')
@@ -600,4 +601,306 @@ export async function patchFirebaseNode(path, patch) {
     console.warn(`Firebase PATCH ${path} error:`, err.message);
     return false;
   }
+}
+
+export async function getManagerSettingsFromFirebase() {
+  return rtdbGet('settings');
+}
+
+export async function saveManagerSettingsToFirebase(settings) {
+  return rtdbPut('settings', settings);
+}
+
+export async function getSchedulerStateFromFirebase() {
+  return (await rtdbGet('schedulerState')) || {};
+}
+
+export async function patchSchedulerStateInFirebase(patch) {
+  return patchFirebaseNode('schedulerState', patch);
+}
+
+function getRiyadhDateKey(ts = Date.now()) {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Riyadh',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(new Date(ts));
+  } catch {
+    return new Date(ts).toISOString().slice(0, 10);
+  }
+}
+
+function doesVehicleStrictlyMatch(recPlate, recVin, targetPlate, targetVin) {
+  const cVin = normalizeVinCompact(targetVin);
+  const rVin = normalizeVinCompact(recVin);
+  if (cVin.length >= 8 && rVin.length >= 8 && cVin === rVin) {
+    return true;
+  }
+
+  const tp = canonicalSaudiPlate(targetPlate);
+  const rp = canonicalSaudiPlate(recPlate);
+  if (tp.digits.length >= 2 && rp.digits.length >= 2 && tp.digits === rp.digits) {
+    if (tp.letters && rp.letters) {
+      return tp.letters === rp.letters || tp.letters === rp.lettersRev;
+    }
+    return tp.digits.length >= 4 && !tp.letters && !rp.letters;
+  }
+  return false;
+}
+
+/**
+ * Marks matching open work orders ('مفتوح' / 'جديد' / 'يحتاج تدخل') as 'مكتمل'
+ * once a completed maintenance record arrives for the same vehicle.
+ */
+export async function closeMatchingOpenOrdersInFirebase({
+  plateNumber = '',
+  vinNumber = '',
+  chatJid = '',
+  completedVehicleId = '',
+  completedSummary = '',
+  closedAt = Date.now(),
+  maxAgeDays = 80
+}) {
+  if (!plateNumber && !vinNumber) return { closedCount: 0, closedOrders: [] };
+  const ordersRaw = await rtdbGet('orders');
+  if (!ordersRaw || typeof ordersRaw !== 'object') return { closedCount: 0, closedOrders: [] };
+
+  const cutoff = closedAt - maxAgeDays * 24 * 60 * 60 * 1000;
+  const openMatches = Object.values(ordersRaw).filter((o) => {
+    if (!o || !o.id) return false;
+    if (o.status === 'مكتمل' || o.status === 'مغلق') return false;
+    if (o.createdAt && o.createdAt < cutoff) return false;
+    const sameVehicle = doesVehicleStrictlyMatch(o.plateNumber, o.vinNumber, plateNumber, vinNumber);
+    if (!sameVehicle) return false;
+    return !chatJid || !o.chatJid || o.chatJid === chatJid || normalizeVinCompact(vinNumber).length >= 8;
+  });
+
+  if (openMatches.length === 0) return { closedCount: 0, closedOrders: [] };
+
+  const closedOrders = [];
+  for (const ord of openMatches) {
+    const ok = await patchFirebaseNode(`orders/${ord.id}`, {
+      status: 'مكتمل',
+      closedAt,
+      completedVehicleId: completedVehicleId || '',
+      completedSummary: (completedSummary || '').slice(0, 240)
+    });
+    if (ok) {
+      closedOrders.push({ id: ord.id, plateNumber: ord.plateNumber, chatJid: ord.chatJid });
+    }
+  }
+
+  return { closedCount: closedOrders.length, closedOrders };
+}
+
+/**
+ * Audits a vehicle transaction against the last 80 days of vehicle maintenance records:
+ * - Odometer regression (< previous reading)
+ * - Oil change interval strictly by odometer delta (< minOilKm, default 6,500 km — never time-based!)
+ * - Rapid repeat of non-oil major parts (< 14 days)
+ */
+export async function auditVehicleHistoryInFirebase({
+  plateNumber = '',
+  vinNumber = '',
+  odometerKm = null,
+  partsChanged = [],
+  rawMessage = '',
+  minOilKm = 6500,
+  excludeMsgId = '',
+  nowMs = Date.now()
+}) {
+  if (!plateNumber && !vinNumber) {
+    return { anomalies: [], oilChangeNormal: false, prevOdometer: null };
+  }
+  const vehiclesRaw = await rtdbGet('vehicles');
+  if (!vehiclesRaw || typeof vehiclesRaw !== 'object') {
+    return { anomalies: [], oilChangeNormal: false, prevOdometer: null };
+  }
+
+  const cutoff = nowMs - 80 * 24 * 60 * 60 * 1000;
+  const history = Object.values(vehiclesRaw)
+    .filter((v) => {
+      if (!v) return false;
+      if (excludeMsgId && v.messageId === excludeMsgId) return false;
+      if (v.createdAt && v.createdAt < cutoff) return false;
+      return doesVehicleStrictlyMatch(v.plateNumber, v.vinNumber, plateNumber, vinNumber);
+    })
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+  if (history.length === 0) {
+    return { anomalies: [], oilChangeNormal: false, prevOdometer: null };
+  }
+
+  const anomalies = [];
+  const currKm = typeof odometerKm === 'number' && Number.isFinite(odometerKm) ? odometerKm : null;
+
+  // 1. Check odometer regression against most recent record with odometer
+  const latestWithKm = history.find((v) => typeof v.odometerKm === 'number' && Number.isFinite(v.odometerKm));
+  if (currKm !== null && latestWithKm && currKm < latestWithKm.odometerKm) {
+    anomalies.push({
+      type: 'odometer_regression',
+      severity: 'critical',
+      title: `تراجع قراءة العداد (${plateNumber || vinNumber})`,
+      message: `⚠️ قراءة العداد الحالية (${currKm.toLocaleString('en-US')} كم) أقل من آخر قراءة مسجلة للمركبة (${latestWithKm.odometerKm.toLocaleString('en-US')} كم) بتاريخ ${new Date(latestWithKm.createdAt).toLocaleDateString('ar-SA')}.`
+    });
+  }
+
+  // 2. Oil change check strictly by odometer delta (6,500 - 7,000 km standard)
+  const partsText = [...(Array.isArray(partsChanged) ? partsChanged : []), rawMessage || ''].join(' ');
+  const isOilChange = /(زيت|oil|تبديل\s*زيت|تغيير\s*زيت)/i.test(partsText);
+  let oilChangeNormal = false;
+
+  if (isOilChange) {
+    const prevOilWithKm = history.find((v) => {
+      if (typeof v.odometerKm !== 'number' || !Number.isFinite(v.odometerKm)) return false;
+      const vt = [...(Array.isArray(v.partsChanged) ? v.partsChanged : []), v.rawMessage || ''].join(' ');
+      return /(زيت|oil|تبديل\s*زيت|تغيير\s*زيت)/i.test(vt);
+    });
+
+    if (prevOilWithKm && currKm !== null) {
+      const kmDiff = currKm - prevOilWithKm.odometerKm;
+      const daysDiff = Math.max(0, Math.round((nowMs - (prevOilWithKm.createdAt || nowMs)) / (24 * 60 * 60 * 1000)));
+      if (kmDiff >= 0 && kmDiff < minOilKm) {
+        anomalies.push({
+          type: 'early_oil_change',
+          severity: 'warning',
+          title: `تنبيه تغيير زيت مبكر (${plateNumber || vinNumber})`,
+          message: `⚠️ تم تغيير الزيت بعد قطع ${kmDiff.toLocaleString('en-US')} كم فقط منذ آخر تغيير (القراءة السابقة: ${prevOilWithKm.odometerKm.toLocaleString('en-US')} كم، الحالية: ${currKm.toLocaleString('en-US')} كم، منذ ${daysDiff} يوم) — المعيار المطلوب ${minOilKm.toLocaleString('en-US')} - 7,000 كم.`
+        });
+      } else if (kmDiff >= minOilKm) {
+        oilChangeNormal = true;
+      }
+    }
+  }
+
+  // 3. Non-oil major parts repeat within 14 days
+  const nonOilKeywords = [
+    { key: 'بطارية', re: /(بطاريه|بطارية|battery)/i },
+    { key: 'كفرات', re: /(كفر|كفرات|tire)/i },
+    { key: 'فحمات', re: /(فحمات|قماش|brake)/i },
+    { key: 'بواجي', re: /(بواجي|spark)/i },
+    { key: 'دينمو', re: /(دينمو|alternator)/i },
+    { key: 'سلف', re: /(سلف|starter)/i }
+  ];
+  const recentCutoff14d = nowMs - 14 * 24 * 60 * 60 * 1000;
+  for (const item of nonOilKeywords) {
+    if (!item.re.test(partsText)) continue;
+    const prevSamePart = history.find((v) => {
+      if ((v.createdAt || 0) < recentCutoff14d) return false;
+      const vt = [...(Array.isArray(v.partsChanged) ? v.partsChanged : []), v.rawMessage || ''].join(' ');
+      return item.re.test(vt);
+    });
+    if (prevSamePart) {
+      const daysAgo = Math.max(0, Math.round((nowMs - prevSamePart.createdAt) / (24 * 60 * 60 * 1000)));
+      anomalies.push({
+        type: 'duplicate_part',
+        severity: 'warning',
+        title: `تكرار تغيير ${item.key} (${plateNumber || vinNumber})`,
+        message: `⚠️ تم تسجيل تغيير "${item.key}" لنفس المركبة قبل ${daysAgo} يوم (${new Date(prevSamePart.createdAt).toLocaleDateString('ar-SA')}) — يرجى التحقق قبل الاعتماد.`
+      });
+      break;
+    }
+  }
+
+  return {
+    anomalies,
+    oilChangeNormal,
+    prevOdometer: latestWithKm ? latestWithKm.odometerKm : null
+  };
+}
+
+/**
+ * Returns open (uncompleted) orders grouped per WhatsApp group JID for Friday reminders.
+ */
+export async function getOpenOrdersGroupedByChat({ maxAgeDays = 80 } = {}) {
+  const ordersRaw = await rtdbGet('orders');
+  if (!ordersRaw || typeof ordersRaw !== 'object') return [];
+
+  const nowMs = Date.now();
+  const cutoff = nowMs - maxAgeDays * 24 * 60 * 60 * 1000;
+  const byChat = new Map();
+
+  for (const ord of Object.values(ordersRaw)) {
+    if (!ord || !ord.chatJid || !String(ord.chatJid).endsWith('@g.us')) continue;
+    if (ord.status === 'مكتمل' || ord.status === 'مغلق') continue;
+    if (ord.createdAt && ord.createdAt < cutoff) continue;
+
+    if (!byChat.has(ord.chatJid)) {
+      byChat.set(ord.chatJid, {
+        chatJid: ord.chatJid,
+        branchName: ord.branchName || ord.customerName || 'القروب',
+        orders: []
+      });
+    }
+    byChat.get(ord.chatJid).orders.push(ord);
+  }
+
+  return Array.from(byChat.values())
+    .map((g) => ({
+      ...g,
+      orders: g.orders.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+    }))
+    .filter((g) => g.orders.length > 0);
+}
+
+/**
+ * Builds a clean, simple Arabic daily summary for the manager's WhatsApp.
+ */
+export async function buildDailyManagerSummaryText({ nowMs = Date.now() } = {}) {
+  const [ordersRaw, vehiclesRaw, alertsRaw] = await Promise.all([
+    rtdbGet('orders'),
+    rtdbGet('vehicles'),
+    rtdbGet('alerts')
+  ]);
+
+  const todayKey = getRiyadhDateKey(nowMs);
+  const cutoff80 = nowMs - 80 * 24 * 60 * 60 * 1000;
+
+  const orders = ordersRaw ? Object.values(ordersRaw).filter(Boolean) : [];
+  const vehicles = vehiclesRaw ? Object.values(vehiclesRaw).filter(Boolean) : [];
+  const alerts = alertsRaw ? Object.values(alertsRaw).filter(Boolean) : [];
+
+  const ordersToday = orders.filter((o) => o.createdAt && getRiyadhDateKey(o.createdAt) === todayKey);
+  const completedToday = orders.filter((o) => o.closedAt && getRiyadhDateKey(o.closedAt) === todayKey);
+  const vehiclesToday = vehicles.filter((v) => v.createdAt && getRiyadhDateKey(v.createdAt) === todayKey);
+  const openOrders = orders.filter(
+    (o) => (!o.createdAt || o.createdAt >= cutoff80) && o.status !== 'مكتمل' && o.status !== 'مغلق'
+  );
+  const alertsToday = alerts.filter((a) => a.createdAt && getRiyadhDateKey(a.createdAt) === todayKey && !a.resolved);
+
+  const branchCounts = new Map();
+  for (const v of vehiclesToday) {
+    const b = v.branchName || v.chatName || 'غير محدد';
+    branchCounts.set(b, (branchCounts.get(b) || 0) + 1);
+  }
+  const branchLines = Array.from(branchCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([b, c]) => `• ${b}: ${c} معاملة`);
+
+  const alertLines = alertsToday
+    .slice(0, 5)
+    .map((a) => `• ${a.title}`);
+
+  const parts = [
+    `📊 *الملخص اليومي للصيانة (${todayKey})*`,
+    `• طلبات جديدة اليوم: *${ordersToday.length}*`,
+    `• معاملات/سيارات منفذة اليوم: *${vehiclesToday.length}* (أُغلق ${completedToday.length} طلب)`,
+    `• إجمالي الطلبات المفتوحة حالياً: *${openOrders.length}*`,
+    `• تنبيهات اليوم المفتوحة: *${alertsToday.length}*`
+  ];
+
+  if (branchLines.length > 0) {
+    parts.push('', '*أكثر القروبات حركة اليوم:*', ...branchLines);
+  }
+  if (alertLines.length > 0) {
+    parts.push('', '*أبرز الملاحظات اليوم:*', ...alertLines);
+  } else {
+    parts.push('', '✅ لا توجد تنبيهات حرجة اليوم.');
+  }
+
+  parts.push('', '💬 _تقدر تسألني هنا مباشرة عن أي لوحة أو فرع أو طلب مفتوح._');
+  return parts.join('\n');
 }

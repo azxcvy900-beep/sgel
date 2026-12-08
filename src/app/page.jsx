@@ -36,10 +36,31 @@ import {
   Menu,
   SlidersHorizontal,
   Check,
-  Inbox
+  Inbox,
+  Download
 } from 'lucide-react';
 
-const ORDER_STATUSES = ['جديد', 'قيد المتابعة', 'يحتاج تدخل', 'مكتمل'];
+const ORDER_STATUSES = ['مفتوح', 'جديد', 'قيد المتابعة', 'يحتاج تدخل', 'مكتمل'];
+
+function exportRowsToExcelCsv(filename, headers, rows) {
+  const esc = (val) => {
+    const s = String(val ?? '').replace(/\r?\n/g, ' ').trim();
+    if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+      return `"${s.replace(/"/g, '""')}"`;
+    }
+    return s;
+  };
+  const csvLines = [headers.map(esc).join(','), ...rows.map((r) => r.map(esc).join(','))];
+  const blob = new Blob(['\uFEFF' + csvLines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
 
 function playAlertChime() {
   try {
@@ -87,7 +108,7 @@ function statusBadgeClass(status) {
   if (status === 'يحتاج تدخل') {
     return 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30';
   }
-  if (status === 'قيد المتابعة') {
+  if (status === 'مفتوح' || status === 'قيد المتابعة') {
     return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30';
   }
   return 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/30';
@@ -280,7 +301,18 @@ export default function WhatsAppMonitorDashboard() {
   // Settings & controls
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [apiKeyInput, setApiKeyInput] = useState('');
-  const [settingsInfo, setSettingsInfo] = useState({ hasApiKey: false, maskedKey: '', autoAnalyze: true });
+  const [settingsInfo, setSettingsInfo] = useState({
+    hasApiKey: false,
+    maskedKey: '',
+    autoAnalyze: true,
+    managerPhone: '',
+    dailyReportEnabled: true,
+    dailyReportHour: 21,
+    fridayReportEnabled: true,
+    fridayReportHour: 16,
+    oilMinKm: 6500
+  });
+  const [reportSending, setReportSending] = useState('');
   const [newBranchName, setNewBranchName] = useState('');
   const [toast, setToast] = useState(null);
 
@@ -334,7 +366,13 @@ export default function WhatsAppMonitorDashboard() {
         setSettingsInfo({
           hasApiKey: data.hasApiKey,
           maskedKey: data.maskedKey,
-          autoAnalyze: data.autoAnalyze
+          autoAnalyze: data.autoAnalyze,
+          managerPhone: data.managerPhone || '',
+          dailyReportEnabled: data.dailyReportEnabled ?? true,
+          dailyReportHour: data.dailyReportHour ?? 21,
+          fridayReportEnabled: data.fridayReportEnabled ?? true,
+          fridayReportHour: data.fridayReportHour ?? 16,
+          oilMinKm: data.oilMinKm ?? 6500
         });
         if (Array.isArray(data.branches) && data.branches.length > 0) {
           setBranches(data.branches);
@@ -528,7 +566,13 @@ export default function WhatsAppMonitorDashboard() {
         body: JSON.stringify({
           geminiApiKey: apiKeyInput,
           branches,
-          autoAnalyze: settingsInfo.autoAnalyze
+          autoAnalyze: settingsInfo.autoAnalyze,
+          managerPhone: settingsInfo.managerPhone,
+          dailyReportEnabled: settingsInfo.dailyReportEnabled,
+          dailyReportHour: Number(settingsInfo.dailyReportHour),
+          fridayReportEnabled: settingsInfo.fridayReportEnabled,
+          fridayReportHour: Number(settingsInfo.fridayReportHour),
+          oilMinKm: Number(settingsInfo.oilMinKm)
         })
       });
       const data = await res.json();
@@ -536,16 +580,109 @@ export default function WhatsAppMonitorDashboard() {
         setSettingsInfo({
           hasApiKey: data.hasApiKey,
           maskedKey: data.maskedKey,
-          autoAnalyze: data.autoAnalyze
+          autoAnalyze: data.autoAnalyze,
+          managerPhone: data.managerPhone || '',
+          dailyReportEnabled: data.dailyReportEnabled ?? true,
+          dailyReportHour: data.dailyReportHour ?? 21,
+          fridayReportEnabled: data.fridayReportEnabled ?? true,
+          fridayReportHour: data.fridayReportHour ?? 16,
+          oilMinKm: data.oilMinKm ?? 6500
         });
         setApiKeyInput('');
-        showToast('success', 'تم حفظ الإعدادات ومفتاح Gemini بنجاح');
+        showToast('success', 'تم حفظ الإعدادات وإعدادات الموظف الذكي بنجاح');
       } else {
         showToast('error', data.error || 'فشل حفظ الإعدادات');
       }
     } catch {
       showToast('error', 'تعذر حفظ الإعدادات');
     }
+  };
+
+  const handleRunReport = async (type) => {
+    setReportSending(type);
+    try {
+      const res = await fetch('/api/reports/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type })
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        if (type === 'friday') {
+          showToast('success', data.message || `تم إرسال تذكير الطلبات المفتوحة إلى ${data.sentGroups} قروب.`);
+        } else {
+          showToast('success', `تم إرسال الملخص اليومي إلى واتساب المدير (${data.managerPhone}).`);
+        }
+      } else {
+        showToast('error', data.error || 'تعذر إرسال التقرير');
+      }
+    } catch {
+      showToast('error', 'تعذر الاتصال بالخادم لإرسال التقرير');
+    } finally {
+      setReportSending('');
+    }
+  };
+
+  const handleExportVehiclesExcel = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const headers = [
+      'التاريخ',
+      'الفرع / القروب',
+      'المرسل',
+      'رقم اللوحة',
+      'رقم الهيكل',
+      'نوع السيارة',
+      'قراءة العداد (كم)',
+      'القطع / الخدمة',
+      'الاستمارة',
+      'العداد',
+      'القطع',
+      'الحالة والملاحظات'
+    ];
+    const rows = filteredVehicles.map((v) => [
+      v.createdAt ? new Date(v.createdAt).toLocaleString('ar-SA') : '',
+      v.branchName || v.chatName || '',
+      v.senderName || '',
+      v.plateNumber || '',
+      v.vinNumber || '',
+      v.carModel || '',
+      v.odometerKm ?? '',
+      (v.partsChanged || []).join(' - ') || (v.rawMessage || '').slice(0, 120),
+      v.photosDetected?.istimara ? 'نعم' : 'لا',
+      v.photosDetected?.odometer ? 'نعم' : 'لا',
+      v.photosDetected?.parts ? 'نعم' : 'لا',
+      v.observationMessage || ((v.missingItems || []).length > 0 ? `نواقص: ${v.missingItems.join('، ')}` : 'سليم ومكتمل')
+    ]);
+    exportRowsToExcelCsv(`سجل_المركبات_${today}.csv`, headers, rows);
+    showToast('success', `تم تصدير ${rows.length} سجل مركبة إلى Excel`);
+  };
+
+  const handleExportOrdersExcel = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const headers = [
+      'تاريخ الطلب',
+      'الفرع / القروب',
+      'المرسل',
+      'رقم اللوحة',
+      'رقم الهيكل',
+      'نوع السيارة',
+      'المتطلبات / الخدمة',
+      'الحالة',
+      'تاريخ الإغلاق'
+    ];
+    const rows = filteredOrders.map((o) => [
+      o.createdAt ? new Date(o.createdAt).toLocaleString('ar-SA') : '',
+      o.branchName || o.customerName || '',
+      o.phone || '',
+      o.plateNumber || '',
+      o.vinNumber || '',
+      o.carModel || '',
+      o.itemsSummary || o.rawMessage || '',
+      o.status || 'مفتوح',
+      o.closedAt ? new Date(o.closedAt).toLocaleString('ar-SA') : ''
+    ]);
+    exportRowsToExcelCsv(`سجل_الطلبات_${today}.csv`, headers, rows);
+    showToast('success', `تم تصدير ${rows.length} طلب إلى Excel`);
   };
 
   const handleAddBranch = async () => {
@@ -1489,6 +1626,15 @@ export default function WhatsAppMonitorDashboard() {
                 </select>
                 <button
                   type="button"
+                  onClick={handleExportVehiclesExcel}
+                  disabled={filteredVehicles.length === 0}
+                  className="px-3.5 py-2 rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700 hover:border-emerald-500 disabled:opacity-40 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 shadow-sm"
+                >
+                  <Download className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  <span>تصدير Excel</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => selectTab('setup')}
                   className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm"
                 >
@@ -1774,6 +1920,24 @@ export default function WhatsAppMonitorDashboard() {
                       ))}
                       <option value="غير محدد">غير محدد</option>
                     </select>
+                    <button
+                      type="button"
+                      onClick={handleExportOrdersExcel}
+                      disabled={filteredOrders.length === 0}
+                      className="px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 disabled:opacity-40 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>تصدير Excel</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRunReport('friday')}
+                      disabled={reportSending === 'friday'}
+                      className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>{reportSending === 'friday' ? 'يرسل...' : 'تذكير المفتوحة'}</span>
+                    </button>
                   </div>
                 </div>
 
@@ -2170,12 +2334,102 @@ export default function WhatsAppMonitorDashboard() {
                     />
                     <span>تحليل كل رسالة وصورة واردة تلقائياً فور وصولها</span>
                   </label>
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold"
-                  >
-                    حفظ الإعدادات
-                  </button>
+
+                  <div className="border-t border-slate-100 dark:border-slate-800 pt-3 space-y-2.5">
+                    <h4 className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                      إعدادات الموظف الذكي والتقارير التلقائية
+                    </h4>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
+                        رقم واتساب المدير (للملخص اليومي والنقاش المباشر على الخاص)
+                      </label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        placeholder="05xxxxxxxx أو 9665xxxxxxxx"
+                        value={settingsInfo.managerPhone}
+                        onChange={(e) => setSettingsInfo({ ...settingsInfo, managerPhone: e.target.value })}
+                        className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <label className="flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs">
+                        <span className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={settingsInfo.dailyReportEnabled}
+                            onChange={(e) => setSettingsInfo({ ...settingsInfo, dailyReportEnabled: e.target.checked })}
+                            className="w-3.5 h-3.5 accent-emerald-600"
+                          />
+                          <span>ملخص يومي الساعة</span>
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={23}
+                          value={settingsInfo.dailyReportHour}
+                          onChange={(e) => setSettingsInfo({ ...settingsInfo, dailyReportHour: e.target.value })}
+                          className="w-12 text-center bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg py-0.5 text-xs"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs">
+                        <span className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={settingsInfo.fridayReportEnabled}
+                            onChange={(e) => setSettingsInfo({ ...settingsInfo, fridayReportEnabled: e.target.checked })}
+                            className="w-3.5 h-3.5 accent-emerald-600"
+                          />
+                          <span>تذكير الجمعة الساعة</span>
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={23}
+                          value={settingsInfo.fridayReportHour}
+                          onChange={(e) => setSettingsInfo({ ...settingsInfo, fridayReportHour: e.target.value })}
+                          className="w-12 text-center bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg py-0.5 text-xs"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs">
+                      <span>الحد الأدنى لممشى تغيير الزيت (كم)</span>
+                      <input
+                        type="number"
+                        min={1000}
+                        max={25000}
+                        step={500}
+                        value={settingsInfo.oilMinKm}
+                        onChange={(e) => setSettingsInfo({ ...settingsInfo, oilMinKm: e.target.value })}
+                        className="w-20 text-center bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg py-0.5 text-xs font-bold"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="submit"
+                      className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold"
+                    >
+                      حفظ الإعدادات
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRunReport('daily')}
+                      disabled={reportSending === 'daily'}
+                      className="px-3 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 text-xs font-bold"
+                    >
+                      {reportSending === 'daily' ? 'يرسل...' : 'تجربة الملخص اليومي'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRunReport('friday')}
+                      disabled={reportSending === 'friday'}
+                      className="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-bold"
+                    >
+                      {reportSending === 'friday' ? 'يرسل...' : 'إرسال تذكير الجمعة'}
+                    </button>
+                  </div>
                 </form>
 
                 {/* Manual Multi-Photo Car Tester */}

@@ -6,7 +6,7 @@ import pino from 'pino';
 import QRCode from 'qrcode';
 import * as baileysPkg from '@whiskeysockets/baileys';
 import { readAppConfig } from './src/lib/appConfig.js';
-import { analyzeMessageWithGemini } from './src/lib/geminiAnalyzer.js';
+import { analyzeMessageWithGemini, chatWithGeminiMonitor } from './src/lib/geminiAnalyzer.js';
 import {
   pushOrderToFirebase,
   pushAlertToFirebase,
@@ -14,10 +14,23 @@ import {
   pushVehicleRecordToFirebase,
   pushPrivateChatMessageToFirebase,
   getRulesContextFromFirebase,
+  saveRulesContextToFirebase,
   getRecentVehicleRecordsFromFirebase,
+  getRecentOrdersFromFirebase,
+  getRecentAlertsFromFirebase,
+  getRecentMessagesFromFirebase,
+  getRecentPrivateChatFromFirebase,
   getBranchesFromFirebase,
+  searchActiveRequestsInFirebase,
   lookupPriorVehicleRequestSummary,
-  pruneOldRecordsFromFirebase
+  pruneOldRecordsFromFirebase,
+  closeMatchingOpenOrdersInFirebase,
+  auditVehicleHistoryInFirebase,
+  getOpenOrdersGroupedByChat,
+  buildDailyManagerSummaryText,
+  getManagerSettingsFromFirebase,
+  getSchedulerStateFromFirebase,
+  patchSchedulerStateInFirebase
 } from './src/lib/firebaseServer.js';
 
 const makeWASocket = baileysPkg.makeWASocket || baileysPkg.default;
@@ -414,6 +427,135 @@ function createWhatsAppManager() {
 
             // Batch consecutive photos + text from the same sender/chat & respect typing presence
             const isFreshAppend = type === 'append' && ts >= (this.startedAt - 15000);
+
+            // Check if this is a direct WhatsApp message from the configured Manager (interactive 2-way discussion)
+            if (!isGroup && (type === 'notify' || isFreshAppend) && text && !this.botSentIds.has(msg.key?.id)) {
+              const localCfg = readAppConfig();
+              let fbSettings = null;
+              try {
+                fbSettings = await getManagerSettingsFromFirebase();
+              } catch {}
+              const managerPhone = normalizePhoneDigits(fbSettings?.managerPhone || localCfg.managerPhone || '');
+              const ownPhone = normalizePhoneDigits(this.phoneInfo?.number || '');
+              const candidates = [phone, msg.key?.remoteJidAlt, msg.key?.senderPn, chatJid]
+                .filter(Boolean)
+                .map((x) => normalizePhoneDigits(String(x).split('@')[0]));
+              const isFromManager = Boolean(managerPhone) && candidates.includes(managerPhone);
+              const isAllowedSelf = !fromMe || (managerPhone && ownPhone && managerPhone === ownPhone);
+
+              if (isFromManager && isAllowedSelf) {
+                const rawReplyTarget = msg;
+                const mgrText = text;
+                this.analysisQueue = this.analysisQueue
+                  .then(async () => {
+                    try {
+                      const apiKey = localCfg.geminiApiKey || '';
+                      const mgrMsgId = `pchat_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+                      await pushPrivateChatMessageToFirebase({
+                        id: mgrMsgId,
+                        role: 'user',
+                        type: 'chat',
+                        text: mgrText,
+                        source: 'whatsapp-manager',
+                        createdAt: Date.now()
+                      });
+
+                      const [
+                        rulesContext,
+                        vehicleHistory,
+                        recentOrders,
+                        recentAlerts,
+                        recentMessages,
+                        matchedHistory,
+                        chatHistory
+                      ] = await Promise.all([
+                        getRulesContextFromFirebase(),
+                        getRecentVehicleRecordsFromFirebase(30),
+                        getRecentOrdersFromFirebase(40),
+                        getRecentAlertsFromFirebase(20),
+                        getRecentMessagesFromFirebase(50),
+                        searchActiveRequestsInFirebase({ queryText: mgrText, maxAgeDays: 80 }),
+                        getRecentPrivateChatFromFirebase(14)
+                      ]);
+
+                      const aiRes = await chatWithGeminiMonitor({
+                        userMessage: mgrText,
+                        rulesContext,
+                        vehicleHistory,
+                        recentOrders,
+                        recentAlerts,
+                        recentMessages,
+                        matchedHistory,
+                        chatHistory,
+                        forWhatsAppManager: true,
+                        apiKey
+                      });
+
+                      // Apply rule updates if manager instructed any
+                      if (aiRes.companySummaryUpdate || (Array.isArray(aiRes.rulesUpdates) && aiRes.rulesUpdates.length > 0)) {
+                        let updatedItems = [...(rulesContext.items || [])];
+                        let updatedSummary = aiRes.companySummaryUpdate || rulesContext.companySummary || '';
+                        for (const upd of aiRes.rulesUpdates || []) {
+                          const action = String(upd.action || 'add').toLowerCase();
+                          if (action === 'remove' && upd.id) {
+                            updatedItems = updatedItems.filter((r) => r.id !== upd.id);
+                          } else if (action === 'update' && upd.id) {
+                            const idx = updatedItems.findIndex((r) => r.id === upd.id);
+                            if (idx >= 0) {
+                              updatedItems[idx] = {
+                                ...updatedItems[idx],
+                                title: upd.title || updatedItems[idx].title,
+                                detail: upd.detail || updatedItems[idx].detail,
+                                updatedAt: Date.now()
+                              };
+                            }
+                          } else if (upd.title || upd.detail) {
+                            updatedItems.push({
+                              id: `rule_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                              title: upd.title || 'قاعدة عمل',
+                              detail: upd.detail || upd.title,
+                              active: true,
+                              createdAt: Date.now()
+                            });
+                          }
+                        }
+                        await saveRulesContextToFirebase({ companySummary: updatedSummary, items: updatedItems });
+                      }
+
+                      // Execute WhatsApp actions if manager ordered sending to a group/person
+                      for (const act of aiRes.whatsappActions || []) {
+                        if (act?.chatJid && act?.text && this.status === 'connected') {
+                          try {
+                            await this.sendMessage(act.chatJid, act.text, {
+                              messageId: act.messageId || undefined,
+                              mentionPhones: act.mentionPhones || []
+                            });
+                          } catch {}
+                        }
+                      }
+
+                      const replyText = aiRes.reply || 'تم استلام رسالتك.';
+                      if (this.sock && this.status === 'connected') {
+                        await this.sendMessage(chatJid, replyText, { quotedMsg: rawReplyTarget });
+                      }
+                      await pushPrivateChatMessageToFirebase({
+                        id: `pchat_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                        role: 'assistant',
+                        type: 'chat',
+                        text: replyText,
+                        source: 'whatsapp-manager',
+                        createdAt: Date.now()
+                      });
+                      this.addLog(`تم الرد على نقاش المدير عبر واتساب (${managerPhone})`);
+                    } catch (mgrErr) {
+                      this.addLog(`خطأ أثناء الرد على واتساب المدير: ${mgrErr.message}`);
+                    }
+                  })
+                  .catch(() => {});
+                continue;
+              }
+            }
+
             if (!fromMe && (type === 'notify' || isFreshAppend)) {
               const cfg = readAppConfig();
               if (cfg.autoAnalyze) {
@@ -612,6 +754,59 @@ function createWhatsAppManager() {
 
                     const now = Date.now();
                     let savedVehicleId = batch.resumeVehicleId || null;
+                    let closedOrderCount = 0;
+
+                    // Deterministic vehicle history audit (oil >= 6,500 km normal, < 6,500 km alert, odometer regression, non-oil repeats)
+                    if (
+                      !analysis.isWorkOrderEmail &&
+                      !analysis.isOrderLookup &&
+                      (analysis.plateNumber || analysis.vinNumber)
+                    ) {
+                      const fbSettingsAudit = await getManagerSettingsFromFirebase().catch(() => null);
+                      const minOilKm = Number(fbSettingsAudit?.oilMinKm || freshCfg.oilMinKm || 6500);
+                      const audit = await auditVehicleHistoryInFirebase({
+                        plateNumber: analysis.plateNumber,
+                        vinNumber: analysis.vinNumber,
+                        odometerKm: analysis.odometerKm,
+                        partsChanged: analysis.partsChanged,
+                        rawMessage: combinedText,
+                        minOilKm,
+                        excludeMsgId: primaryId,
+                        nowMs: now
+                      });
+
+                      // Respect 6,500-7,000 km oil standard: suppress false time-based oil alerts if distance >= minOilKm
+                      if (
+                        audit.oilChangeNormal &&
+                        analysis.hasObservationOrAnomaly &&
+                        (analysis.missingItems || []).length === 0 &&
+                        /(زيت|oil)/i.test(analysis.observationMessage || '') &&
+                        !/(عداد\s*(الرحلات|أقل|تراجع)|غير واضح|ناقصة|مختلفة)/.test(analysis.observationMessage || '')
+                      ) {
+                        analysis.hasObservationOrAnomaly = false;
+                        analysis.needsAlert = false;
+                        analysis.observationMessage = '';
+                      }
+
+                      if (audit.anomalies.length > 0) {
+                        const auditMsgs = audit.anomalies.map((a) => a.message).join('\n');
+                        analysis.observationMessage = analysis.observationMessage
+                          ? `${analysis.observationMessage}\n${auditMsgs}`
+                          : auditMsgs;
+                        analysis.hasObservationOrAnomaly = true;
+                        analysis.needsAlert = true;
+                        if (audit.anomalies.some((a) => a.severity === 'critical')) {
+                          analysis.observationSeverity = 'critical';
+                        } else if (!analysis.observationSeverity || analysis.observationSeverity === 'info') {
+                          analysis.observationSeverity = 'warning';
+                        }
+                        if (!analysis.alertTitle || !analysis.alertReason) {
+                          analysis.alertTitle = audit.anomalies[0].title;
+                          analysis.alertReason = audit.anomalies[0].message;
+                        }
+                      }
+                    }
+
                     if (
                       !analysis.isWorkOrderEmail &&
                       !analysis.isOrderLookup &&
@@ -660,6 +855,28 @@ function createWhatsAppManager() {
                       });
                     } else {
                       this.incompleteCases.delete(batchKey);
+                      // Auto-close matching open work orders once completed maintenance photos & text are submitted
+                      if (
+                        !analysis.isWorkOrderEmail &&
+                        !analysis.isOrderLookup &&
+                        (analysis.plateNumber || analysis.vinNumber) &&
+                        (batch.images.length > 0 || analysis.isVehicleMaintenance)
+                      ) {
+                        const closeRes = await closeMatchingOpenOrdersInFirebase({
+                          plateNumber: analysis.plateNumber,
+                          vinNumber: analysis.vinNumber,
+                          chatJid: batch.chatJid,
+                          completedVehicleId: savedVehicleId,
+                          completedSummary: analysis.itemsSummary || combinedText,
+                          closedAt: now
+                        });
+                        closedOrderCount = closeRes.closedCount || 0;
+                        if (closedOrderCount > 0) {
+                          this.addLog(
+                            `تم إغلاق ${closedOrderCount} طلب مفتوح تلقائياً للمركبة (${analysis.plateNumber || analysis.vinNumber})`
+                          );
+                        }
+                      }
                     }
 
                     let autoRepliedOnWhatsApp = false;
@@ -804,7 +1021,13 @@ function createWhatsAppManager() {
                           rawMessage: combinedText,
                           branchName: analysis.branchName || batch.chatName || 'غير محدد',
                           urgency: analysis.urgency || 'متوسط',
-                          status: analysis.hasObservationOrAnomaly ? 'يحتاج تدخل' : 'جديد',
+                          status: analysis.isWorkOrderEmail
+                            ? 'مفتوح'
+                            : analysis.hasObservationOrAnomaly
+                            ? 'يحتاج تدخل'
+                            : closedOrderCount > 0 || !stillIncomplete
+                            ? 'مكتمل'
+                            : 'مفتوح',
                           suggestedReply: analysis.suggestedReply || '',
                           replied: autoRepliedOnWhatsApp,
                           sentReply: autoReplySentText,
@@ -961,6 +1184,85 @@ function createWhatsAppManager() {
       pushMessageToFirebase(sentRecord);
       this.addLog(`تم إرسال رد إلى ${sentRecord.phone}${mentions.length ? ' (مع منشن)' : ''}`);
       return sentRecord;
+    },
+
+    async sendFridayOpenOrdersReport({ force = false } = {}) {
+      if (!this.sock || this.status !== 'connected') {
+        return { ok: false, reason: 'الواتساب غير متصل حالياً', sentGroups: 0 };
+      }
+      const groups = await getOpenOrdersGroupedByChat({ maxAgeDays: 80 });
+      if (groups.length === 0) {
+        this.addLog('تقرير الجمعة: لا توجد طلبات مفتوحة في القروبات حالياً.');
+        return { ok: true, sentGroups: 0, message: 'لا توجد طلبات مفتوحة لإرسالها.' };
+      }
+
+      let sentGroups = 0;
+      const nowMs = Date.now();
+      for (const grp of groups) {
+        const lines = grp.orders.slice(0, 25).map((o, idx) => {
+          const daysOpen = Math.max(0, Math.round((nowMs - (o.createdAt || nowMs)) / (24 * 60 * 60 * 1000)));
+          const idLabel = o.plateNumber
+            ? `لوحة: *${o.plateNumber}*`
+            : o.vinNumber
+            ? `هيكل: *${o.vinNumber}*`
+            : `طلب`;
+          const summary = (o.itemsSummary || o.rawMessage || '').replace(/\s+/g, ' ').trim().slice(0, 65);
+          return `${idx + 1}. 🚗 ${idLabel}${o.carModel ? ` (${o.carModel})` : ''} — ${summary} _(منذ ${daysOpen} يوم)_`;
+        });
+        const extra = grp.orders.length > 25 ? `\n... وعدد ${grp.orders.length - 25} طلبات أخرى.` : '';
+        const textMsg = [
+          `📋 *تذكير الجمعة — الطلبات المفتوحة*`,
+          `توجد *${grp.orders.length}* طلبات ما زالت مفتوحة ولم تُغلق بعد في هذا القروب:`,
+          '',
+          ...lines,
+          extra,
+          '',
+          `يرجى إرسال الصور الثلاث + النص التوضيحي فور التنفيذ لإغلاق الطلب تلقائياً.`
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        try {
+          await this.sendMessage(grp.chatJid, textMsg);
+          sentGroups += 1;
+          await new Promise((r) => setTimeout(r, 1200));
+        } catch (err) {
+          this.addLog(`تعذر إرسال تقرير الجمعة إلى ${grp.branchName}: ${err.message}`);
+        }
+      }
+
+      const todayKey = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Riyadh',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(new Date());
+      await patchSchedulerStateInFirebase({ lastFridayReportDate: todayKey, lastFridayForce: Boolean(force) });
+      this.addLog(`تم إرسال تقرير الطلبات المفتوحة إلى ${sentGroups} قروب.`);
+      return { ok: true, sentGroups };
+    },
+
+    async sendDailyManagerReport({ force = false } = {}) {
+      if (!this.sock || this.status !== 'connected') {
+        return { ok: false, reason: 'الواتساب غير متصل حالياً' };
+      }
+      const localCfg = readAppConfig();
+      const fbSettings = await getManagerSettingsFromFirebase().catch(() => null);
+      const managerPhone = normalizePhoneDigits(fbSettings?.managerPhone || localCfg.managerPhone || '');
+      if (!managerPhone) {
+        return { ok: false, reason: 'لم يتم تحديد رقم واتساب المدير في الإعدادات بعد.' };
+      }
+      const summaryText = await buildDailyManagerSummaryText();
+      await this.sendMessage(managerPhone, summaryText);
+      const todayKey = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Riyadh',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(new Date());
+      await patchSchedulerStateInFirebase({ lastDailyReportDate: todayKey, lastDailyForce: Boolean(force) });
+      this.addLog(`تم إرسال الملخص اليومي لواتساب المدير (${managerPhone}).`);
+      return { ok: true, managerPhone };
     }
   };
 
@@ -982,6 +1284,46 @@ function createWhatsAppManager() {
   };
   setTimeout(runAutoPrune, 12000);
   setInterval(runAutoPrune, 12 * 60 * 60 * 1000);
+
+  // Scheduled employee jobs: Friday Open-Orders Reminder + Daily Manager Summary (Asia/Riyadh)
+  const checkScheduledReports = async () => {
+    try {
+      if (manager.status !== 'connected') return;
+      const now = new Date();
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Riyadh',
+        weekday: 'short',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        hour12: false
+      }).formatToParts(now);
+      const getPart = (t) => parts.find((p) => p.type === t)?.value || '';
+      const weekday = getPart('weekday');
+      const todayKey = `${getPart('year')}-${getPart('month')}-${getPart('day')}`;
+      const hourNum = Number(getPart('hour'));
+
+      const localCfg = readAppConfig();
+      const fbSettings = await getManagerSettingsFromFirebase().catch(() => null);
+      const schedState = await getSchedulerStateFromFirebase().catch(() => ({}));
+
+      const fridayEnabled = fbSettings?.fridayReportEnabled ?? localCfg.fridayReportEnabled ?? true;
+      const fridayHour = Number(fbSettings?.fridayReportHour ?? localCfg.fridayReportHour ?? 16);
+      if (fridayEnabled && weekday === 'Fri' && hourNum >= fridayHour && schedState.lastFridayReportDate !== todayKey) {
+        await manager.sendFridayOpenOrdersReport();
+      }
+
+      const dailyEnabled = fbSettings?.dailyReportEnabled ?? localCfg.dailyReportEnabled ?? true;
+      const dailyHour = Number(fbSettings?.dailyReportHour ?? localCfg.dailyReportHour ?? 21);
+      const mgrPhone = normalizePhoneDigits(fbSettings?.managerPhone || localCfg.managerPhone || '');
+      if (dailyEnabled && mgrPhone && hourNum >= dailyHour && schedState.lastDailyReportDate !== todayKey) {
+        await manager.sendDailyManagerReport();
+      }
+    } catch {}
+  };
+  setTimeout(checkScheduledReports, 25000);
+  setInterval(checkScheduledReports, 5 * 60 * 1000);
 
   return manager;
 }

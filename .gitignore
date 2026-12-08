@@ -27,3 +27,4 @@ yarn-error.log*
 .wa-auth/
 .app-config.json
 .firebase-service-account.json
+.logs/
