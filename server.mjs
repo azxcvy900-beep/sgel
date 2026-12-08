@@ -715,21 +715,25 @@ function createWhatsAppManager() {
                   batch.primaryRawMsg = msg;
                 }
 
-                // Wait 18s if photos arrived without caption yet so technician isn't interrupted while typing
+                // Fast batch flush: 600ms for short text inquiries, 1.2s when image+text ready, 7.5s waiting on image caption
+                const isQuickTextInquiry =
+                  !hasImage && /(هل|كم|وش|تغيير|غيار|ملغي|الغاء|تم\s|كفر|زيت|قير|بطار)/.test(text);
                 const waitMs =
                   batch.images.length > 0 && batch.texts.length === 0
-                    ? 18000
+                    ? 7500
                     : batch.images.length > 0
-                    ? 6000
-                    : 2500;
+                    ? 1200
+                    : isQuickTextInquiry
+                    ? 600
+                    : 1500;
 
                 const scheduleFlush = (delayMs) => {
                   batch.timer = setTimeout(async () => {
                     const typingExp = this.typingUntil.get(batchKey) || 0;
-                    if (typingExp > Date.now() && batch.typingExtensions < 5) {
+                    if (typingExp > Date.now() && batch.typingExtensions < 2) {
                       batch.typingExtensions += 1;
                       this.addLog(`المرسل (${batch.senderName}) ما زال يكتب — انتظار استكمال الرسالة...`);
-                      scheduleFlush(8000);
+                      scheduleFlush(4000);
                       return;
                     }
                     this.pendingBatches.delete(batch.activeKey || batchKey);
@@ -901,12 +905,7 @@ function createWhatsAppManager() {
                       analysis.missingItems = [];
                     }
 
-                    const vehicleLabel = [
-                      analysis.plateNumber ? `اللوحة: ${analysis.plateNumber}` : '',
-                      analysis.vinNumber ? `الهيكل: ${analysis.vinNumber}` : ''
-                    ]
-                      .filter(Boolean)
-                      .join(' | ');
+                    const plateOnlyLabel = analysis.plateNumber || '';
 
                     // 1) Reverse Check: Dispatcher asks "هل تم الطلب؟ / هل غيرتم الكفرات؟" (service-aware matching!)
                     let execCheckResult = { foundExact: false, exactMatch: null, otherExecutions: [], askedLabel: '' };
@@ -1006,11 +1005,11 @@ function createWhatsAppManager() {
                           const mentionTag = `@${normalizePhoneDigits(mentionPhones[0])} `;
                           const unclearPlate = !analysis.plateNumber && !analysis.vinNumber;
                           if (priorLookup.recentCancelled) {
-                            analysis.suggestedReply = `لا، الطلب السابق تم إلغاؤه (${priorLookup.recentCancelled.dateStr}) ❌ — ${mentionTag}هل يوجد طلب جديد؟`;
+                            analysis.suggestedReply = `لا، الطلب السابق ملغي ❌ — ${mentionTag}هل فيه طلب جديد؟`;
                           } else {
                             analysis.suggestedReply = unclearPlate
-                              ? `انتظر ⏳ ${mentionTag}لم تتضح اللوحة في الصورة، هل يوجد طلب لهذه المركبة؟`
-                              : `انتظر ⏳ ${mentionTag}هل يوجد طلب لهذه المركبة؟${vehicleLabel ? ` (${vehicleLabel})` : ''}`;
+                              ? `انتظر ${mentionTag}لم تتضح اللوحة، هل لها طلب؟`
+                              : `انتظر ${mentionTag}هل لها طلب؟ (${plateOnlyLabel})`;
                           }
                           analysis.shouldAutoReplyOnWhatsApp = true;
                           analysis.hasObservationOrAnomaly = true;
@@ -1046,7 +1045,7 @@ function createWhatsAppManager() {
                           if (!analysis.plateNumber && !analysis.vinNumber && resolvedOdometerKm == null) {
                             this.pendingInquiries.delete(batchKey);
                             analysis.mentionPhones = [activeDispatcherPhone];
-                            analysis.suggestedReply = `انتظر ⏳ ${dispTag} لم تتضح اللوحة، هل يوجد طلب لهذه المركبة؟`;
+                            analysis.suggestedReply = `انتظر ${dispTag} لم تتضح اللوحة، هل لها طلب؟`;
                             analysis.shouldAutoReplyOnWhatsApp = true;
                             analysis.hasObservationOrAnomaly = true;
                             analysis.observationSeverity = 'warning';
@@ -1061,8 +1060,8 @@ function createWhatsAppManager() {
                             });
                             analysis.suggestedReply =
                               elig.currKm == null
-                                ? 'وش الخدمة المطلوبة وكم العداد الحالي؟'
-                                : 'وش الخدمة المطلوبة؟ (زيت مكينة، فلاتر، قير...)';
+                                ? 'وش الخدمة المطلوبة وكم العداد؟'
+                                : 'وش الخدمة المطلوبة؟';
                             analysis.shouldAutoReplyOnWhatsApp = true;
                             analysis.hasObservationOrAnomaly = false;
                           } else if (elig.status === 'requires_taameed') {
@@ -1070,7 +1069,7 @@ function createWhatsAppManager() {
                             analysis.mentionPhones = [activeDispatcherPhone];
                             analysis.suggestedReply = elig.isGearbox
                               ? `زيت القير لازم له تعميد — ${dispTag} هل نغيره؟`
-                              : `${dispTag} ${elig.askedLabel || 'هذه الخدمة'} تحتاج تعميد — هل يوجد لها طلب؟`;
+                              : `${dispTag} ${elig.askedLabel || 'هذه الخدمة'} تحتاج تعميد — هل لها طلب؟`;
                             analysis.shouldAutoReplyOnWhatsApp = true;
                             analysis.hasObservationOrAnomaly = true;
                             analysis.needsAlert = true;
@@ -1086,7 +1085,7 @@ function createWhatsAppManager() {
                               queryText: combinedServiceQuery,
                               awaiting: 'odometer'
                             });
-                            analysis.suggestedReply = 'كم العداد الحالي؟ (صورة أو رقم)';
+                            analysis.suggestedReply = 'كم العداد الحالي؟';
                             analysis.shouldAutoReplyOnWhatsApp = true;
                             analysis.hasObservationOrAnomaly = false;
                           } else {

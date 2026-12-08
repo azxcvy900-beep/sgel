@@ -8,12 +8,13 @@
 
 const DEFAULT_BRANCHES = ['الفرع الرئيسي', 'فرع الرياض', 'فرع جدة', 'فرع الدمام'];
 const CANDIDATE_MODELS = [
-  'gemini-3.5-flash-lite',
-  'gemini-3-flash-preview',
-  'gemini-flash-lite-latest',
+  'gemini-3.6-flash',
   'gemini-3.5-flash',
-  'gemini-3.8-flash'
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-flash-latest'
 ];
+let lastFastGeminiModel = 'gemini-3.6-flash';
 
 function normalizeArabic(str) {
   return String(str || '')
@@ -54,14 +55,14 @@ async function callGeminiJson({ systemPrompt, userParts, apiKey, temperature = 0
   }
 
   const hasImages = Array.isArray(userParts) && userParts.length > 1;
-  const timeoutMs = timeoutOverrideMs || (hasImages ? 22000 : 14000);
-  // Use sharper Vision models first when photos are attached (reading tiny plate digits/letters)
-  const modelsToTry = hasImages
-    ? ['gemini-3-flash-preview', 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest']
-    : CANDIDATE_MODELS;
-  let lastReason = 'failed';
+  const perAttemptMs = timeoutOverrideMs || (hasImages ? 12000 : 9000);
+  const ordered = [
+    lastFastGeminiModel,
+    ...CANDIDATE_MODELS.filter((m) => m !== lastFastGeminiModel)
+  ];
 
-  for (const model of modelsToTry) {
+  const tryOneModel = async (model, controller) => {
+    const timer = setTimeout(() => controller.abort(new Error('timeout')), perAttemptMs);
     try {
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: 'POST',
@@ -77,31 +78,86 @@ async function callGeminiJson({ systemPrompt, userParts, apiKey, temperature = 0
             responseMimeType: 'application/json'
           }
         }),
-        signal: AbortSignal.timeout(timeoutMs)
+        signal: controller.signal
+      });
+      if (!res.ok) {
+        const reason = res.status === 429 ? 'quota' : res.status === 503 ? 'overload' : `http_${res.status}`;
+        throw new Error(reason);
+      }
+      const data = await res.json();
+      let rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      rawText = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
+      const firstBrace = rawText.indexOf('{');
+      const lastBrace = rawText.lastIndexOf('}');
+      if (firstBrace >= 0 && lastBrace > firstBrace) {
+        rawText = rawText.slice(firstBrace, lastBrace + 1);
+      }
+      const parsed = JSON.parse(rawText);
+      return { ok: true, data: parsed, model };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  // Staggered hedge race: fire fastest model first; if no answer in 3.2s (or it errors early), fire backups concurrently
+  const controllers = [];
+  let lastReason = 'failed';
+  try {
+    const firstCtrl = new AbortController();
+    controllers.push(firstCtrl);
+    const firstPromise = tryOneModel(ordered[0], firstCtrl).catch((err) => {
+      lastReason = err?.message || 'failed';
+      throw err;
+    });
+
+    // Wait up to 3.2s for the primary fast model before starting staggered backup hedge
+    const hedgeRace = new Promise((resolve, reject) => {
+      let settled = false;
+      let activePending = 1;
+      const onWin = (res) => {
+        if (settled) return;
+        settled = true;
+        lastFastGeminiModel = res.model;
+        controllers.forEach((c) => {
+          try { c.abort(); } catch {}
+        });
+        resolve(res);
+      };
+      const onFail = () => {
+        activePending -= 1;
+        if (!settled && activePending <= 0) {
+          reject(new Error(lastReason));
+        }
+      };
+
+      firstPromise.then(onWin, () => {
+        if (!settled) launchBackups();
+        onFail();
       });
 
-      if (res.ok) {
-        const data = await res.json();
-        let rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-        rawText = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
-        const firstBrace = rawText.indexOf('{');
-        const lastBrace = rawText.lastIndexOf('}');
-        if (firstBrace >= 0 && lastBrace > firstBrace) {
-          rawText = rawText.slice(firstBrace, lastBrace + 1);
+      let backupsLaunched = false;
+      const launchBackups = () => {
+        if (backupsLaunched || settled) return;
+        backupsLaunched = true;
+        for (const bm of ordered.slice(1, 4)) {
+          activePending += 1;
+          const ctrl = new AbortController();
+          controllers.push(ctrl);
+          tryOneModel(bm, ctrl).then(onWin, (err) => {
+            lastReason = err?.message || lastReason;
+            onFail();
+          });
         }
-        const parsed = JSON.parse(rawText);
-        return { ok: true, data: parsed, model };
-      }
+      };
 
-      if (res.status === 429) lastReason = 'quota';
-      else if (res.status === 503) lastReason = 'overload';
-      else lastReason = `http_${res.status}`;
-    } catch (err) {
-      lastReason = err?.name === 'TimeoutError' ? 'timeout' : 'network';
-    }
+      const hedgeTimer = setTimeout(launchBackups, 3200);
+      firstPromise.finally(() => clearTimeout(hedgeTimer)).catch(() => {});
+    });
+
+    return await hedgeRace;
+  } catch {
+    return { ok: false, reason: lastReason, data: null, model: null };
   }
-
-  return { ok: false, reason: lastReason, data: null, model: null };
 }
 
 function formatRulesForPrompt(rulesContext) {
@@ -200,7 +256,7 @@ ${rulesBlock}${groupRulesBlock}
    - **تقرير تنفيذ صيانة من الفني (isVehicleMaintenance: true):** رسالة تحتوي **صوراً** وعبارة إنجاز ("تم تبديل / تم تغيير / تم تركيب / تم الانتهاء / عداد ...") — هذه فقط التي يُطبق عليها فحص الصور الثلاث (الاستمارة + العداد الكلي + القطع) والنص!
    - **استفسار قبل التنفيذ / طلب استحقاق أو تغيير (isPreWorkInquiry: true):** عندما يرسل العامل صورة استمارة/لوحة أو عداد أو أرقام لوحة ويسأل ("هل أغير له؟"، "يريد تغيير الزيت"، "يبغى يغير زيت"، "نغير له؟"، "نغير فلتر هواء/ديزل؟"، "نغير زيت قير؟"). لا تضع أي صور في missingItems، واذكر الخدمة بدقة في requestedService (مثل "زيت مكينة" أو "زيت قير" أو "فلتر هواء وديزل"، أو اتركها فارغة "" إذا لم يحدد الخدمة).
    - **استفسار عن وجود طلب من الشركة (isOrderLookup: true):** رسالة من الفني أو مسؤول الورشة مثل ("هل لهذه المركبة طلب؟" أو "هل في طلب؟" أو "هل له طلب؟" مع صورة لوحة/استمارة أو رقم لوحة).
-   - **ملاحظة أسلوب الرد المقترح:** اجعل الرد دائماً **مفهوماً وبشرياً ومختصراً جداً** بدون إطالة.
+   - **ملاحظة أسلوب الرد المقترح (suggestedReply):** اجعل الرد دائماً **قصيراً جداً وبشرياً وطبيعياً** (سطر واحد مثل: "صوّر الاستمارة والعداد والقطع واكتب وش غيرت")، و**ممنوع ذكر رقم الهيكل (VIN)** في الرد أبداً!
    - **التحقق من إنجاز/تنفيذ طلب سابق (isCompletionCheck: true):** عندما يسأل مسؤول الطلبات أو المشرف هل تم إنجاز سيارة أو خدمة معينة مثل ("هل تم الطلب؟"، "هل تم؟"، "هل غيرتم الكفرات؟"، "هل غيرتم الزيت؟"، "خلصتم السيارة؟"، "وش صار على اللوحة ...؟"). اجعل isCompletionCheck: true وisOrderLookup: false واكتب الخدمة المقصودة بدقة في requestedService (مثلاً "كفرات" أو "زيت" أو "" إذا كان عاماً).
    - **مشكلة بين عميل والمركز أو شكوى/خلاف (isClientDisputeOrProblem: true):** إذا ذكر المرسل أي خلاف أو مشكلة مع عميل/سائق، رفض عميل، شكوى، خطأ صيانة، أو توقف عمل بسبب مشكلة؛ اجعل isClientDisputeOrProblem: true وhasObservationOrAnomaly: true وneedsAlert: true وobservationSeverity: "critical" واكتب السبب باختصار في problemSummary.
    - **إلغاء / إغلاق طلب سابق (isOrderCancellation: true):** إذا أرسل المسؤول أو المنسق أو الفرع ما يفيد إلغاء طلب سابق (مثل: "تم إلغاء الطلب"، "ملغي"، "الطلب ملغي"، "ألغي الطلب"، "كنسل الطلب"، "لا تشتغلوا فيه ملغي")؛ اجعل isOrderCancellation: true وisWorkOrderEmail: false وisOrder: false وisVehicleMaintenance: false وshouldAutoReplyOnWhatsApp: false.
@@ -253,7 +309,7 @@ ${rulesBlock}${groupRulesBlock}
   "alertTitle": "عنوان قصير للتنبيه أو فارغ",
   "alertReason": "سبب التنبيه باختصار",
   "itemsSummary": "ملخص واضح للسيارة والصيانة أو محتوى الرسالة",
-  "suggestedReply": "رد مختصر ومهني مقترح للقروب عند الحاجة (مثلاً طلب استكمال الصورة الناقصة أو تأكيد الاستلام)"
+  "suggestedReply": "رد بشري قصير ومباشر (سطر واحد بدون رقم الهيكل)، مثلاً: ارفع باقي الصور أو اكتب ما تم"
 }`;
 
   const userPrompt = `بيانات الرسالة الواردة:
