@@ -12,6 +12,9 @@
       "vehicles": {
         ".indexOn": ["createdAt", "plateNumber", "branchName"]
       },
+      "messages": {
+        ".indexOn": ["timestamp", "chatName"]
+      },
       "privateChat": {
         ".indexOn": ["createdAt", "type", "resolved"]
       }

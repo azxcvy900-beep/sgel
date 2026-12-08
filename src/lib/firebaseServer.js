@@ -258,7 +258,7 @@ export async function searchActiveRequestsInFirebase({
   plateNumber = '',
   vinNumber = '',
   queryText = '',
-  maxAgeDays = 90,
+  maxAgeDays = 80,
   strictPlateOrVin = false
 } = {}) {
   const cutoffMs = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
@@ -463,7 +463,7 @@ export async function lookupPriorVehicleRequestSummary({
   vinNumber = '',
   queryText = '',
   excludeMsgIds = [],
-  maxAgeDays = 90
+  maxAgeDays = 80
 } = {}) {
   if (!plateNumber && !vinNumber && !queryText) {
     return { found: false, matches: [], summaryText: '' };
@@ -538,6 +538,54 @@ export async function lookupPriorVehicleRequestSummary({
     matches: top,
     summaryText
   };
+}
+
+/**
+ * Deletes records older than `maxAgeDays` (default 80 days) from orders, messages,
+ * vehicles, and alerts while preserving rules and branches permanently.
+ */
+export async function pruneOldRecordsFromFirebase(maxAgeDays = 80) {
+  const cutoffMs = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
+  const targets = [
+    { node: 'orders', tsField: 'createdAt' },
+    { node: 'messages', tsField: 'timestamp' },
+    { node: 'vehicles', tsField: 'createdAt' },
+    { node: 'alerts', tsField: 'createdAt' }
+  ];
+
+  let deletedTotal = 0;
+  const details = {};
+
+  for (const { node, tsField } of targets) {
+    let count = 0;
+    try {
+      const data = await rtdbGet(node);
+      if (data && typeof data === 'object') {
+        const toRemove = Object.entries(data).filter(([, val]) => {
+          if (!val || typeof val !== 'object') return false;
+          const ts = Number(val[tsField] || val.createdAt || val.timestamp || 0);
+          return ts > 0 && ts < cutoffMs;
+        });
+
+        // Batch deletes in chunks of 20
+        for (let i = 0; i < toRemove.length; i += 20) {
+          const chunk = toRemove.slice(i, i + 20);
+          await Promise.all(
+            chunk.map(([key]) =>
+              fetch(`${RTDB_BASE}/${node}/${encodeURIComponent(key)}.json`, { method: 'DELETE' }).catch(() => {})
+            )
+          );
+          count += chunk.length;
+        }
+      }
+    } catch (err) {
+      console.warn(`Prune ${node} error:`, err.message);
+    }
+    details[node] = count;
+    deletedTotal += count;
+  }
+
+  return { ok: true, maxAgeDays, deletedTotal, details };
 }
 
 export async function patchFirebaseNode(path, patch) {

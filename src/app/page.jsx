@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { ref, onValue, update, off } from 'firebase/database';
+import { ref, query, orderByChild, limitToLast, onValue, update } from 'firebase/database';
 import { rtdb } from '../firebase/config';
 import {
   Bell,
@@ -360,30 +360,76 @@ export default function WhatsAppMonitorDashboard() {
     return () => clearInterval(timer);
   }, []);
 
-  // Real-time Firebase RTDB listener
+  // Real-time bounded Firebase RTDB listeners (keeps dashboard fast as DB grows over 80 days)
   useEffect(() => {
-    const monitorRef = ref(rtdb, 'whatsapp_monitor');
-    onValue(
-      monitorRef,
-      (snap) => {
-        setFirebaseConnected(true);
-        setFirebaseError('');
-        if (snap.exists()) {
-          const data = snap.val();
-          setOrders(data.orders ? Object.values(data.orders).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)) : []);
-          setAlerts(data.alerts ? Object.values(data.alerts).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)) : []);
-          setFbMessages(data.messages ? Object.values(data.messages).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)).slice(0, 300) : []);
-          setVehicles(data.vehicles ? Object.values(data.vehicles).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)) : []);
-          setPrivateChat(data.privateChat ? Object.values(data.privateChat).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)) : []);
+    const onErr = (err) => {
+      setFirebaseConnected(false);
+      setFirebaseError(err?.message || 'تعذر الاتصال بقاعدة البيانات');
+    };
+    const markConnected = () => {
+      setFirebaseConnected(true);
+      setFirebaseError('');
+    };
 
-          if (data.rules) {
-            const rawList = data.rules.items
-              ? Array.isArray(data.rules.items)
-                ? data.rules.items
-                : Object.values(data.rules.items)
+    const unsubs = [
+      onValue(
+        query(ref(rtdb, 'whatsapp_monitor/orders'), orderByChild('createdAt'), limitToLast(250)),
+        (snap) => {
+          markConnected();
+          const val = snap.val();
+          setOrders(val ? Object.values(val).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)) : []);
+        },
+        onErr
+      ),
+      onValue(
+        query(ref(rtdb, 'whatsapp_monitor/alerts'), orderByChild('createdAt'), limitToLast(150)),
+        (snap) => {
+          markConnected();
+          const val = snap.val();
+          setAlerts(val ? Object.values(val).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)) : []);
+        },
+        onErr
+      ),
+      onValue(
+        query(ref(rtdb, 'whatsapp_monitor/messages'), orderByChild('timestamp'), limitToLast(200)),
+        (snap) => {
+          markConnected();
+          const val = snap.val();
+          setFbMessages(val ? Object.values(val).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)) : []);
+        },
+        onErr
+      ),
+      onValue(
+        query(ref(rtdb, 'whatsapp_monitor/vehicles'), orderByChild('createdAt'), limitToLast(250)),
+        (snap) => {
+          markConnected();
+          const val = snap.val();
+          setVehicles(val ? Object.values(val).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)) : []);
+        },
+        onErr
+      ),
+      onValue(
+        query(ref(rtdb, 'whatsapp_monitor/privateChat'), orderByChild('createdAt'), limitToLast(50)),
+        (snap) => {
+          markConnected();
+          const val = snap.val();
+          setPrivateChat(val ? Object.values(val).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)) : []);
+        },
+        onErr
+      ),
+      onValue(
+        ref(rtdb, 'whatsapp_monitor/rules'),
+        (snap) => {
+          markConnected();
+          const rulesVal = snap.val();
+          if (rulesVal) {
+            const rawList = rulesVal.items
+              ? Array.isArray(rulesVal.items)
+                ? rulesVal.items
+                : Object.values(rulesVal.items)
               : [];
             setRulesContext({
-              companySummary: data.rules.companySummary || '',
+              companySummary: rulesVal.companySummary || '',
               items: rawList.filter((r) => r && r.active !== false)
             });
           } else {
@@ -394,18 +440,27 @@ export default function WhatsAppMonitorDashboard() {
               })
               .catch(() => {});
           }
-          if (Array.isArray(data.branches) && data.branches.length > 0) {
-            setBranches(data.branches);
+        },
+        onErr
+      ),
+      onValue(
+        ref(rtdb, 'whatsapp_monitor/branches'),
+        (snap) => {
+          markConnected();
+          const branchesVal = snap.val();
+          if (Array.isArray(branchesVal) && branchesVal.length > 0) {
+            setBranches(branchesVal);
           }
-        }
-      },
-      (err) => {
-        setFirebaseConnected(false);
-        setFirebaseError(err?.message || 'تعذر الاتصال بقاعدة البيانات');
-      }
-    );
+        },
+        onErr
+      )
+    ];
 
-    return () => off(monitorRef);
+    return () => {
+      unsubs.forEach((unsub) => {
+        try { unsub(); } catch {}
+      });
+    };
   }, []);
 
   const allMessages = useMemo(() => {

@@ -16,7 +16,8 @@ import {
   getRulesContextFromFirebase,
   getRecentVehicleRecordsFromFirebase,
   getBranchesFromFirebase,
-  lookupPriorVehicleRequestSummary
+  lookupPriorVehicleRequestSummary,
+  pruneOldRecordsFromFirebase
 } from './src/lib/firebaseServer.js';
 
 const makeWASocket = baileysPkg.makeWASocket || baileysPkg.default;
@@ -554,7 +555,7 @@ function createWhatsAppManager() {
                         vinNumber: analysis.vinNumber,
                         queryText: combinedText,
                         excludeMsgIds: batch.msgIds,
-                        maxAgeDays: 90
+                        maxAgeDays: 80
                       });
                       const label = [
                         analysis.plateNumber ? `اللوحة: ${analysis.plateNumber}` : '',
@@ -969,6 +970,18 @@ function createWhatsAppManager() {
       manager.connect().catch(() => {});
     }, 1000);
   }
+
+  // Run 80-day Firebase auto-cleanup shortly after startup and every 12 hours
+  const runAutoPrune = async () => {
+    try {
+      const res = await pruneOldRecordsFromFirebase(80);
+      if (res.deletedTotal > 0) {
+        manager.addLog(`تنظيف تلقائي: تم حذف ${res.deletedTotal} سجل أقدم من 80 يوماً`);
+      }
+    } catch {}
+  };
+  setTimeout(runAutoPrune, 12000);
+  setInterval(runAutoPrune, 12 * 60 * 60 * 1000);
 
   return manager;
 }
