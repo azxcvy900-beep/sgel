@@ -203,6 +203,7 @@ ${rulesBlock}${groupRulesBlock}
    - **ملاحظة أسلوب الرد المقترح:** اجعل الرد دائماً **مفهوماً وبشرياً ومختصراً جداً** بدون إطالة.
    - **التحقق من إنجاز/تنفيذ طلب سابق (isCompletionCheck: true):** عندما يسأل مسؤول الطلبات أو المشرف هل تم إنجاز سيارة أو خدمة معينة مثل ("هل تم الطلب؟"، "هل تم؟"، "هل غيرتم الكفرات؟"، "هل غيرتم الزيت؟"، "خلصتم السيارة؟"، "وش صار على اللوحة ...؟"). اجعل isCompletionCheck: true وisOrderLookup: false واكتب الخدمة المقصودة بدقة في requestedService (مثلاً "كفرات" أو "زيت" أو "" إذا كان عاماً).
    - **مشكلة بين عميل والمركز أو شكوى/خلاف (isClientDisputeOrProblem: true):** إذا ذكر المرسل أي خلاف أو مشكلة مع عميل/سائق، رفض عميل، شكوى، خطأ صيانة، أو توقف عمل بسبب مشكلة؛ اجعل isClientDisputeOrProblem: true وhasObservationOrAnomaly: true وneedsAlert: true وobservationSeverity: "critical" واكتب السبب باختصار في problemSummary.
+   - **إلغاء / إغلاق طلب سابق (isOrderCancellation: true):** إذا أرسل المسؤول أو المنسق أو الفرع ما يفيد إلغاء طلب سابق (مثل: "تم إلغاء الطلب"، "ملغي"، "الطلب ملغي"، "ألغي الطلب"، "كنسل الطلب"، "لا تشتغلوا فيه ملغي")؛ اجعل isOrderCancellation: true وisWorkOrderEmail: false وisOrder: false وisVehicleMaintenance: false وshouldAutoReplyOnWhatsApp: false.
 6. **الرد التلقائي على المرسل أو المنشن في واتساب (shouldAutoReplyOnWhatsApp و mentionPhones):**
    - **أولاً (isWorkOrderEmail: true):** اجعل shouldAutoReplyOnWhatsApp: false دائماً!
    - **ثانياً (isOrderLookup: true أو isPreWorkInquiry: true):** فعّل الرد والمنشن لمسؤول الطلبات (${dispatcherPhoneLabel}).
@@ -218,6 +219,7 @@ ${rulesBlock}${groupRulesBlock}
   "isPreWorkInquiry": true أو false,
   "isCompletionCheck": true أو false,
   "isClientDisputeOrProblem": true أو false,
+  "isOrderCancellation": true أو false,
   "requestedService": "الخدمة المطلوبة أو المسئول عنها مثل: زيت أو كفرات أو بطارية أو فارغ",
   "problemSummary": "ملخص سبب المشكلة مع العميل أو المركز إن وجدت، وإلا فارغ",
   "intent": "صيانة سيارة" | "طلب جديد" | "استفسار عن طلب" | "متابعة طلب" | "متابعة فرع" | "شكوى" | "استفسار" | "محادثة عادية",
@@ -308,6 +310,12 @@ ${recentVehiclesBlock}
       );
     const isCompletionCheckFlag = Boolean(p.isCompletionCheck);
     const isProblemFlag = Boolean(p.isClientDisputeOrProblem);
+    const isCancellationFlag = Boolean(
+      p.isOrderCancellation ||
+        /(تم\s*(?:ال)?الغاء|الغاء\s*الطلب|الغي\s*الطلب|الطلب\s*ملغي|طلب\s*ملغي|^\s*ملغي\s*$|كنسل\s*الطلب|تكنسل)/i.test(
+          normMsgText
+        )
+    );
     const requestedService = String(p.requestedService || '').trim();
     const problemSummary = String(p.problemSummary || p.alertReason || '').trim();
     const isDispatchOrOrderKeywords =
@@ -321,28 +329,31 @@ ${recentVehiclesBlock}
       !isLookupFlag &&
       !isCompletionCheckFlag &&
       !isProblemFlag &&
+      !isCancellationFlag &&
       !hasCompletedActionWords &&
       (Boolean(p.isWorkOrderEmail) || isDispatchOrOrderKeywords || Boolean(p.plateNumber));
     const isEmailOrderPattern =
-      isDispatcherOrderWithPhoto ||
-      (imageParts.length === 0 &&
-        !isLookupFlag &&
-        !isPreWorkInquiryFlag &&
-        !isCompletionCheckFlag &&
-        !isProblemFlag &&
-        !hasCompletedActionWords &&
-        Boolean(p.isWorkOrderEmail || (isDispatchOrOrderKeywords && !p.odometerKm)));
+      !isCancellationFlag &&
+      (isDispatcherOrderWithPhoto ||
+        (imageParts.length === 0 &&
+          !isLookupFlag &&
+          !isPreWorkInquiryFlag &&
+          !isCompletionCheckFlag &&
+          !isProblemFlag &&
+          !hasCompletedActionWords &&
+          Boolean(p.isWorkOrderEmail || (isDispatchOrOrderKeywords && !p.odometerKm))));
 
-    const suppressMissingChecks = isEmailOrderPattern || isPreWorkInquiryFlag || isCompletionCheckFlag || isProblemFlag || isLookupFlag;
+    const suppressMissingChecks =
+      isEmailOrderPattern || isPreWorkInquiryFlag || isCompletionCheckFlag || isProblemFlag || isLookupFlag || isCancellationFlag;
     const effectiveMissingItems = suppressMissingChecks ? [] : missingItems;
-    const effectiveHasObservation = isEmailOrderPattern
+    const effectiveHasObservation = isEmailOrderPattern || isCancellationFlag
       ? false
       : Boolean(hasObservation || isProblemFlag);
 
     return {
       isWorkOrderEmail: isEmailOrderPattern,
       isVehicleMaintenance:
-        isEmailOrderPattern || isPreWorkInquiryFlag || isCompletionCheckFlag || isProblemFlag
+        isEmailOrderPattern || isPreWorkInquiryFlag || isCompletionCheckFlag || isProblemFlag || isCancellationFlag
           ? false
           : Boolean(p.isVehicleMaintenance || p.plateNumber || p.vinNumber || imageParts.length > 0),
       isOrder:
@@ -350,9 +361,13 @@ ${recentVehiclesBlock}
         !isPreWorkInquiryFlag &&
         !isCompletionCheckFlag &&
         !isProblemFlag &&
+        !isCancellationFlag &&
         Boolean(isEmailOrderPattern || p.isOrder || p.isVehicleMaintenance || extractedOrders.length > 0),
-      isOrderLookup: isLookupFlag && !isCompletionCheckFlag && !isPreWorkInquiryFlag,
-      isPreWorkInquiry: isPreWorkInquiryFlag && !hasCompletedActionWords,
+      isOrderLookup: isLookupFlag && !isCompletionCheckFlag && !isPreWorkInquiryFlag && !isCancellationFlag,
+      isPreWorkInquiry: isPreWorkInquiryFlag && !hasCompletedActionWords && !isCancellationFlag,
+      isCompletionCheck: isCompletionCheckFlag && !isCancellationFlag,
+      isClientDisputeOrProblem: isProblemFlag && !isCancellationFlag,
+      isOrderCancellation: isCancellationFlag,
       isCompletionCheck: isCompletionCheckFlag,
       isClientDisputeOrProblem: isProblemFlag,
       requestedService,
@@ -660,6 +675,8 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
   const isUrgent = urgentKeywords.some((k) => norm.includes(normalizeArabic(k)));
   const isClientDisputeOrProblem =
     /(مشكله|شكوى|خلاف|زعلان|يرفض|رفض\s+الاستلام|عطل\s+بعد|مشاكل\s+مع\s+العميل)/.test(norm);
+  const isOrderCancellation =
+    /(تم\s*(?:ال)?الغاء|الغاء\s*الطلب|الغي\s*الطلب|الطلب\s*ملغي|طلب\s*ملغي|^\s*ملغي\s*$|كنسل\s*الطلب|تكنسل)/.test(norm);
   const vinMatch = String(messageText || '').toUpperCase().match(/[A-HJ-NPR-Z0-9]{10,17}/);
   const vinNumber = vinMatch ? vinMatch[0] : '';
   const plateMatch = String(messageText || '').match(/([أ-يA-Za-z]\s*[أ-يA-Za-z]\s*[أ-يA-Za-z]\s*\d{1,4}|\d{1,4}\s*[أ-يA-Za-z]\s*[أ-يA-Za-z]\s*[أ-يA-Za-z]|[A-Za-z]{2,3}\s*\d{2,4})/);
@@ -689,6 +706,7 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
     !isPreWorkInquiry &&
     !isCompletionCheck &&
     !isClientDisputeOrProblem &&
+    !isOrderCancellation &&
     !isCompletedReport &&
     ((groupContext?.senderRole === 'dispatcher' && (isMaintenance || Boolean(plateNumber) || Boolean(vinNumber))) ||
       (imageCount === 0 &&
@@ -698,7 +716,7 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
           isMaintenance)));
 
   const missingItems = [];
-  if (!isWorkOrderEmail && !isPreWorkInquiry && !isCompletionCheck && !isClientDisputeOrProblem && !isOrderLookup) {
+  if (!isWorkOrderEmail && !isPreWorkInquiry && !isCompletionCheck && !isClientDisputeOrProblem && !isOrderLookup && !isOrderCancellation) {
     if (imageCount > 0 && imageCount < 3) {
       missingItems.push(`عدد الصور المرفقة (${imageCount}) أقل من 3 صور (الاستمارة + العداد + القطع)`);
     }
@@ -707,19 +725,22 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
     }
   }
 
-  const hasObservation = !isWorkOrderEmail && (isUrgent || isClientDisputeOrProblem || missingItems.length > 0 || isOrderLookup);
+  const hasObservation = !isWorkOrderEmail && !isOrderCancellation && (isUrgent || isClientDisputeOrProblem || missingItems.length > 0 || isOrderLookup);
   return {
     isWorkOrderEmail,
-    isVehicleMaintenance: isWorkOrderEmail || isPreWorkInquiry || isCompletionCheck || isClientDisputeOrProblem ? false : isMaintenance,
-    isOrder: (isWorkOrderEmail || isMaintenance) && !isOrderLookup && !isPreWorkInquiry && !isCompletionCheck && !isClientDisputeOrProblem,
+    isVehicleMaintenance: isWorkOrderEmail || isPreWorkInquiry || isCompletionCheck || isClientDisputeOrProblem || isOrderCancellation ? false : isMaintenance,
+    isOrder: (isWorkOrderEmail || isMaintenance) && !isOrderLookup && !isPreWorkInquiry && !isCompletionCheck && !isClientDisputeOrProblem && !isOrderCancellation,
     isOrderLookup,
     isPreWorkInquiry,
     isCompletionCheck,
     isClientDisputeOrProblem,
+    isOrderCancellation,
     requestedService,
     problemSummary: isClientDisputeOrProblem ? messageText.slice(0, 160) : '',
     extractedOrders: [],
-    intent: isWorkOrderEmail
+    intent: isOrderCancellation
+      ? 'إلغاء طلب'
+      : isWorkOrderEmail
       ? 'طلب جديد'
       : isClientDisputeOrProblem
       ? 'شكوى'

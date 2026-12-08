@@ -40,7 +40,7 @@ import {
   Download
 } from 'lucide-react';
 
-const ORDER_STATUSES = ['مفتوح', 'جديد', 'قيد المتابعة', 'يحتاج تدخل', 'مكتمل'];
+const ORDER_STATUSES = ['مفتوح', 'جديد', 'قيد المتابعة', 'يحتاج تدخل', 'مكتمل', 'ملغي'];
 
 function exportRowsToExcelCsv(filename, headers, rows) {
   const esc = (val) => {
@@ -104,6 +104,9 @@ function urgencyBadgeClass(urgency) {
 function statusBadgeClass(status) {
   if (status === 'مكتمل') {
     return 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30';
+  }
+  if (status === 'ملغي') {
+    return 'bg-slate-100 text-slate-600 border-slate-300 line-through dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700';
   }
   if (status === 'يحتاج تدخل') {
     return 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30';
@@ -649,7 +652,7 @@ export default function WhatsAppMonitorDashboard() {
   }, [waState.messages, fbMessages]);
 
   const openAlerts = useMemo(() => alerts.filter((a) => !a.resolved), [alerts]);
-  const openOrders = useMemo(() => orders.filter((o) => o.status !== 'مكتمل'), [orders]);
+  const openOrders = useMemo(() => orders.filter((o) => o.status !== 'مكتمل' && o.status !== 'ملغي'), [orders]);
   const openPrivateNotices = useMemo(
     () => privateChat.filter((m) => (m.type === 'alert' || m.type === 'incoming') && !m.resolved),
     [privateChat]
@@ -1142,7 +1145,7 @@ export default function WhatsAppMonitorDashboard() {
       return {
         name,
         totalOrders: bOrders.length,
-        openOrders: bOrders.filter((o) => o.status !== 'مكتمل').length,
+        openOrders: bOrders.filter((o) => o.status !== 'مكتمل' && o.status !== 'ملغي').length,
         vehicleCount: bVehicles.length,
         openAlerts: bAlerts.length
       };

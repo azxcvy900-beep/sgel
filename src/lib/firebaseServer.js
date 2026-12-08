@@ -366,6 +366,7 @@ export async function searchActiveRequestsInFirebase({
   };
 
   const matchedOrders = [];
+  const cancelledOrders = [];
   if (ordersData && typeof ordersData === 'object') {
     for (const o of Object.values(ordersData)) {
       if (!o) continue;
@@ -385,6 +386,14 @@ export async function searchActiveRequestsInFirebase({
         .join(' ');
       const s = scoreItem(blob, o.vinNumber, o.plateNumber);
       if (s > 0) {
+        if (o.status === 'ملغي') {
+          cancelledOrders.push({
+            ...o,
+            _score: s,
+            _cancelledAt: o.cancelledAt || o.createdAt || 0
+          });
+          continue;
+        }
         const hasVinOrEmailFmt = Boolean(o.vinNumber || /----/.test(o.rawMessage || ''));
         matchedOrders.push({
           ...o,
@@ -397,16 +406,30 @@ export async function searchActiveRequestsInFirebase({
     }
   }
 
+  const maxCancelledTsForQuery = cancelledOrders.reduce(
+    (mx, co) => Math.max(mx, co.cancelledAt || co.createdAt || 0),
+    0
+  );
+
   const matchedMessages = [];
   if (messagesData && typeof messagesData === 'object') {
     for (const m of Object.values(messagesData)) {
       if (!m || m.fromMe) continue;
+      if (m.cancelled || m.orderStatus === 'ملغي') continue;
       const mid = String(m.id || '');
       if (mid.startsWith('sent_') || mid.startsWith('3EB0')) continue;
-      if (m.analysis?.isOrderLookup || m.analysis?.intent === 'استفسار عن طلب') continue;
+      if (m.analysis?.isOrderLookup || m.analysis?.intent === 'استفسار عن طلب' || m.analysis?.isOrderCancellation) continue;
       if (isInquiryOrBotText(m.text) || isInquiryOrBotText(m.analysis?.itemsSummary)) continue;
       const ts = m.timestamp || 0;
       if (ts && ts < cutoffMs) continue;
+      if (cancelledOrders.some((co) => co.messageId === mid)) continue;
+      if (
+        maxCancelledTsForQuery > 0 &&
+        ts <= maxCancelledTsForQuery &&
+        matchedOrders.every((mo) => (mo.createdAt || 0) <= maxCancelledTsForQuery)
+      ) {
+        continue;
+      }
       const blob = [
         m.text,
         m.chatName,
@@ -451,7 +474,8 @@ export async function searchActiveRequestsInFirebase({
   return {
     orders: matchedOrders.slice(0, 12),
     messages: matchedMessages.slice(0, 15),
-    vehicles: matchedVehicles.slice(0, 10)
+    vehicles: matchedVehicles.slice(0, 10),
+    cancelledOrders: cancelledOrders.sort((a, b) => (b._cancelledAt || 0) - (a._cancelledAt || 0)).slice(0, 5)
   };
 }
 
@@ -519,7 +543,22 @@ export async function lookupPriorVehicleRequestSummary({
   candidates.sort((a, b) => (b.score - a.score) || (b.ts - a.ts));
   const top = candidates.slice(0, 3);
   if (top.length === 0) {
-    return { found: false, matches: [], summaryText: '' };
+    const latestCancelled = res.cancelledOrders?.[0] || null;
+    return {
+      found: false,
+      matches: [],
+      summaryText: '',
+      recentCancelled: latestCancelled
+        ? {
+            id: latestCancelled.id,
+            plateNumber: latestCancelled.plateNumber || '',
+            cancelledAt: latestCancelled.cancelledAt || latestCancelled.createdAt || 0,
+            dateStr: latestCancelled.cancelledAt
+              ? new Date(latestCancelled.cancelledAt).toLocaleDateString('ar-SA')
+              : ''
+          }
+        : null
+    };
   }
 
   const best = top[0];
@@ -537,7 +576,8 @@ export async function lookupPriorVehicleRequestSummary({
     found: true,
     bestMatch: { ...best, daysAgo, dateStr },
     matches: top,
-    summaryText
+    summaryText,
+    recentCancelled: null
   };
 }
 
@@ -748,7 +788,7 @@ export async function closeMatchingOpenOrdersInFirebase({
   const cutoff = closedAt - maxAgeDays * 24 * 60 * 60 * 1000;
   const openMatches = Object.values(ordersRaw).filter((o) => {
     if (!o || !o.id) return false;
-    if (o.status === 'مكتمل' || o.status === 'مغلق') return false;
+    if (o.status === 'مكتمل' || o.status === 'مغلق' || o.status === 'ملغي') return false;
     if (o.createdAt && o.createdAt < cutoff) return false;
     const sameVehicle = doesVehicleStrictlyMatch(o.plateNumber, o.vinNumber, plateNumber, vinNumber);
     if (!sameVehicle) return false;
@@ -771,6 +811,87 @@ export async function closeMatchingOpenOrdersInFirebase({
   }
 
   return { closedCount: closedOrders.length, closedOrders };
+}
+
+/**
+ * Marks matching open/prior work orders as 'ملغي' when a cancellation message
+ * (e.g. "تم الغاء الطلب") arrives, locking them out of future lookups immediately.
+ */
+export async function cancelMatchingOrdersInFirebase({
+  quotedMessageIds = [],
+  plateNumber = '',
+  vinNumber = '',
+  chatJid = '',
+  cancelledBy = '',
+  cancelledAt = Date.now(),
+  maxAgeDays = 80
+} = {}) {
+  const ordersRaw = await rtdbGet('orders');
+  if (!ordersRaw || typeof ordersRaw !== 'object') {
+    return { cancelledCount: 0, cancelledOrders: [] };
+  }
+
+  const quotedSet = new Set((quotedMessageIds || []).filter(Boolean));
+  const cutoff = cancelledAt - maxAgeDays * 24 * 60 * 60 * 1000;
+  const allOrders = Object.values(ordersRaw).filter((o) => o && o.id);
+
+  let targets = [];
+  if (quotedSet.size > 0) {
+    targets = allOrders.filter((o) => {
+      if (o.status === 'ملغي') return false;
+      if (!quotedSet.has(o.messageId)) return false;
+      if (plateNumber || vinNumber) {
+        return doesVehicleStrictlyMatch(o.plateNumber, o.vinNumber, plateNumber, vinNumber);
+      }
+      return true;
+    });
+  }
+
+  if (targets.length === 0 && (plateNumber || vinNumber)) {
+    targets = allOrders.filter((o) => {
+      if (o.status === 'ملغي') return false;
+      if (o.createdAt && o.createdAt < cutoff) return false;
+      const sameVehicle = doesVehicleStrictlyMatch(o.plateNumber, o.vinNumber, plateNumber, vinNumber);
+      if (!sameVehicle) return false;
+      return !chatJid || !o.chatJid || o.chatJid === chatJid || normalizeVinCompact(vinNumber).length >= 8;
+    });
+  }
+
+  if (targets.length === 0) {
+    return { cancelledCount: 0, cancelledOrders: [] };
+  }
+
+  const cancelledOrders = [];
+  const touchedMessageIds = new Set();
+  for (const ord of targets) {
+    const ok = await patchFirebaseNode(`orders/${ord.id}`, {
+      status: 'ملغي',
+      cancelledAt,
+      cancelledBy: cancelledBy || ''
+    });
+    if (ok) {
+      cancelledOrders.push({ id: ord.id, plateNumber: ord.plateNumber || '', messageId: ord.messageId || '' });
+      if (ord.messageId) touchedMessageIds.add(ord.messageId);
+    }
+  }
+
+  // Only flag the parent message cancelled if no active non-cancelled orders remain on that messageId
+  for (const mid of touchedMessageIds) {
+    const hasRemainingActive = allOrders.some(
+      (o) =>
+        o.messageId === mid &&
+        o.status !== 'ملغي' &&
+        !cancelledOrders.some((c) => c.id === o.id)
+    );
+    if (!hasRemainingActive) {
+      await patchFirebaseNode(`messages/${mid}`, {
+        cancelled: true,
+        orderStatus: 'ملغي'
+      });
+    }
+  }
+
+  return { cancelledCount: cancelledOrders.length, cancelledOrders };
 }
 
 /**
@@ -907,7 +1028,7 @@ export async function getOpenOrdersGroupedByChat({ maxAgeDays = 80 } = {}) {
     if (!ord || !ord.chatJid || !String(ord.chatJid).endsWith('@g.us')) continue;
     const grpRule = rolesCfg?.groups?.[ord.chatJid];
     if (grpRule && grpRule.fridayReportEnabled === false) continue;
-    if (ord.status === 'مكتمل' || ord.status === 'مغلق') continue;
+    if (ord.status === 'مكتمل' || ord.status === 'مغلق' || ord.status === 'ملغي') continue;
     if (ord.createdAt && ord.createdAt < cutoff) continue;
 
     if (!byChat.has(ord.chatJid)) {
@@ -949,7 +1070,7 @@ export async function buildDailyManagerSummaryText({ nowMs = Date.now() } = {}) 
   const completedToday = orders.filter((o) => o.closedAt && getRiyadhDateKey(o.closedAt) === todayKey);
   const vehiclesToday = vehicles.filter((v) => v.createdAt && getRiyadhDateKey(v.createdAt) === todayKey);
   const openOrders = orders.filter(
-    (o) => (!o.createdAt || o.createdAt >= cutoff80) && o.status !== 'مكتمل' && o.status !== 'مغلق'
+    (o) => (!o.createdAt || o.createdAt >= cutoff80) && o.status !== 'مكتمل' && o.status !== 'مغلق' && o.status !== 'ملغي'
   );
   const alertsToday = alerts.filter((a) => a.createdAt && getRiyadhDateKey(a.createdAt) === todayKey && !a.resolved);
 

@@ -25,6 +25,7 @@ import {
   lookupPriorVehicleRequestSummary,
   lookupVehicleExecutionByService,
   checkServiceEligibilityInFirebase,
+  cancelMatchingOrdersInFirebase,
   pruneOldRecordsFromFirebase,
   closeMatchingOpenOrdersInFirebase,
   auditVehicleHistoryInFirebase,
@@ -691,6 +692,7 @@ function createWhatsAppManager() {
                   images: seedIncomplete ? [...(seedIncomplete.images || [])] : [],
                   msgIds: [],
                   rawMsgs: [],
+                  quotedStanzaIds: [],
                   primaryRawMsg: seedIncomplete?.primaryRawMsg || null,
                   resumeVehicleId: seedIncomplete?.vehicleId || null,
                   wasResumed: Boolean(seedIncomplete),
@@ -703,6 +705,9 @@ function createWhatsAppManager() {
                 if (imageData && batch.images.length < 6) batch.images.push(imageData);
                 batch.msgIds.push(msgId);
                 batch.rawMsgs.push(msg);
+                if (quotedStanzaId && !batch.quotedStanzaIds.includes(quotedStanzaId)) {
+                  batch.quotedStanzaIds.push(quotedStanzaId);
+                }
                 // Prefer quoting the newest image message if present, else latest message
                 if (hasImage && (!batch.primaryRawMsg || !batch.primaryRawMsg.message?.imageMessage)) {
                   batch.primaryRawMsg = msg;
@@ -829,6 +834,34 @@ function createWhatsAppManager() {
 
                     const primaryId = batch.msgIds[batch.msgIds.length - 1];
 
+                    // 0) Handle explicit order cancellation ("تم الغاء الطلب" / "ملغي") — lock out cancelled order immediately
+                    if (analysis.isOrderCancellation) {
+                      this.pendingInquiries.delete(batchKey);
+                      const cancelRes = await cancelMatchingOrdersInFirebase({
+                        quotedMessageIds: batch.quotedStanzaIds || [],
+                        plateNumber: analysis.plateNumber,
+                        vinNumber: analysis.vinNumber,
+                        chatJid: batch.chatJid,
+                        cancelledBy: batch.senderName,
+                        cancelledAt: Date.now()
+                      });
+                      analysis.shouldAutoReplyOnWhatsApp = false;
+                      analysis.missingItems = [];
+                      analysis.isOrder = false;
+                      analysis.isVehicleMaintenance = false;
+                      analysis.isWorkOrderEmail = false;
+                      if (cancelRes.cancelledCount > 0) {
+                        const cancelledPlates = cancelRes.cancelledOrders.map((c) => c.plateNumber).filter(Boolean).join('، ');
+                        analysis.hasObservationOrAnomaly = true;
+                        analysis.observationSeverity = 'info';
+                        analysis.alertTitle = `تم إلغاء ${cancelRes.cancelledCount} طلب (${cancelledPlates || batch.chatName})`;
+                        analysis.observationMessage = `تم إغلاق وإلغاء الطلب بناءً على رسالة ${batch.senderName}: "${combinedText.slice(0, 100)}"`;
+                        this.addLog(`تم إلغاء وإغلاق ${cancelRes.cancelledCount} طلب (${cancelledPlates || batch.chatName})`);
+                      } else {
+                        analysis.hasObservationOrAnomaly = false;
+                      }
+                    }
+
                     // Parse standalone numeric odometer from short text if Gemini didn't set odometerKm
                     let resolvedOdometerKm = analysis.odometerKm;
                     if (resolvedOdometerKm == null && combinedText) {
@@ -924,7 +957,8 @@ function createWhatsAppManager() {
                       (analysis.isPreWorkInquiry || analysis.isOrderLookup) &&
                       !analysis.isCompletionCheck &&
                       !analysis.isWorkOrderEmail &&
-                      !analysis.isClientDisputeOrProblem;
+                      !analysis.isClientDisputeOrProblem &&
+                      !analysis.isOrderCancellation;
 
                     if (isWorkerOrderOrPreWork) {
                       if (analysis.plateNumber || analysis.vinNumber || combinedServiceQuery) {
@@ -971,15 +1005,23 @@ function createWhatsAppManager() {
                           analysis.mentionPhones = mentionPhones;
                           const mentionTag = `@${normalizePhoneDigits(mentionPhones[0])} `;
                           const unclearPlate = !analysis.plateNumber && !analysis.vinNumber;
-                          analysis.suggestedReply = unclearPlate
-                            ? `انتظر ⏳ ${mentionTag}لم تتضح اللوحة في الصورة، هل يوجد طلب لهذه المركبة؟`
-                            : `انتظر ⏳ ${mentionTag}هل يوجد طلب لهذه المركبة؟${vehicleLabel ? ` (${vehicleLabel})` : ''}`;
+                          if (priorLookup.recentCancelled) {
+                            analysis.suggestedReply = `لا، الطلب السابق تم إلغاؤه (${priorLookup.recentCancelled.dateStr}) ❌ — ${mentionTag}هل يوجد طلب جديد؟`;
+                          } else {
+                            analysis.suggestedReply = unclearPlate
+                              ? `انتظر ⏳ ${mentionTag}لم تتضح اللوحة في الصورة، هل يوجد طلب لهذه المركبة؟`
+                              : `انتظر ⏳ ${mentionTag}هل يوجد طلب لهذه المركبة؟${vehicleLabel ? ` (${vehicleLabel})` : ''}`;
+                          }
                           analysis.shouldAutoReplyOnWhatsApp = true;
                           analysis.hasObservationOrAnomaly = true;
                           analysis.needsAlert = true;
                           analysis.observationSeverity = 'warning';
-                          analysis.alertTitle = `بانتظار رد مسؤول الطلبات (${analysis.plateNumber || analysis.vinNumber || batch.chatName})`;
-                          analysis.observationMessage = unclearPlate
+                          analysis.alertTitle = priorLookup.recentCancelled
+                            ? `استفسار عن طلب ملغي (${analysis.plateNumber || batch.chatName})`
+                            : `بانتظار رد مسؤول الطلبات (${analysis.plateNumber || analysis.vinNumber || batch.chatName})`;
+                          analysis.observationMessage = priorLookup.recentCancelled
+                            ? `الطلب السابق لهذه المركبة تم إلغاؤه بتاريخ ${priorLookup.recentCancelled.dateStr} — تم إبلاغ العامل وسؤال مسؤول الطلبات.`
+                            : unclearPlate
                             ? `لم تتضح اللوحة في الصورة المرفقة — تم توجيه الاستفسار لمسؤول الطلبات في القروب.`
                             : `لم يُعثر على تعميد مسجل للمركبة — تم إبلاغ العامل بالانتظار والإشارة لمسؤول الطلبات.`;
                         } else {
@@ -1053,11 +1095,11 @@ function createWhatsAppManager() {
                             const replyParts = [];
                             for (const r of elig.results || []) {
                               if (r.state === 'eligible') {
-                                replyParts.push(`نعم، غيّر ${r.label} استحقاق ✅ (ماشي ${r.kmDiff.toLocaleString('en-US')} كم)`);
+                                replyParts.push(`نعم، غيّر ${r.label} استحقاق ✅`);
                               } else if (r.state === 'not_eligible') {
                                 needsDispatcher = true;
                                 replyParts.push(
-                                  `تبقى على ${r.label} ${r.remainingKm.toLocaleString('en-US')} كم (ماشي ${r.kmDiff.toLocaleString('en-US')} كم) — هل نغير له؟`
+                                  `تبقى على ${r.label} ${r.remainingKm.toLocaleString('en-US')} كم — هل نغير له؟`
                                 );
                               } else if (r.state === 'no_history') {
                                 needsDispatcher = true;
@@ -1103,10 +1145,11 @@ function createWhatsAppManager() {
                       !analysis.isOrderLookup &&
                       !analysis.isPreWorkInquiry &&
                       !analysis.isCompletionCheck &&
+                      !analysis.isOrderCancellation &&
                       (analysis.plateNumber || analysis.vinNumber)
                     ) {
                       const fbSettingsAudit = await getManagerSettingsFromFirebase().catch(() => null);
-                      const minOilKm = Number(fbSettingsAudit?.oilMinKm || freshCfg.oilMinKm || 6500);
+                      const minOilKm = Number(fbSettingsAudit?.oilMinKm || freshCfg.oilMinKm || 6450);
                       const audit = await auditVehicleHistoryInFirebase({
                         plateNumber: analysis.plateNumber,
                         vinNumber: analysis.vinNumber,
@@ -1156,6 +1199,7 @@ function createWhatsAppManager() {
                       !analysis.isPreWorkInquiry &&
                       !analysis.isCompletionCheck &&
                       !analysis.isClientDisputeOrProblem &&
+                      !analysis.isOrderCancellation &&
                       (analysis.isVehicleMaintenance || batch.images.length > 0)
                     ) {
                       savedVehicleId = savedVehicleId || `veh_${now}_${Math.random().toString(36).slice(2, 5)}`;
@@ -1190,6 +1234,7 @@ function createWhatsAppManager() {
                       !analysis.isPreWorkInquiry &&
                       !analysis.isCompletionCheck &&
                       !analysis.isClientDisputeOrProblem &&
+                      !analysis.isOrderCancellation &&
                       ((analysis.missingItems && analysis.missingItems.length > 0) || !combinedText);
 
                     if (stillIncomplete) {
@@ -1211,6 +1256,7 @@ function createWhatsAppManager() {
                         !analysis.isPreWorkInquiry &&
                         !analysis.isCompletionCheck &&
                         !analysis.isClientDisputeOrProblem &&
+                        !analysis.isOrderCancellation &&
                         (analysis.plateNumber || analysis.vinNumber) &&
                         (batch.images.length > 0 || analysis.isVehicleMaintenance)
                       ) {
