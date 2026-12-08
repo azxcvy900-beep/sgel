@@ -14,7 +14,7 @@ export const DEFAULT_CONFIG = {
   dailyReportHour: 21,
   fridayReportEnabled: true,
   fridayReportHour: 16,
-  oilMinKm: 6500
+  oilMinKm: 6450
 };
 
 export function normalizePhoneDigitsConfig(raw) {
@@ -52,7 +52,7 @@ export function readAppConfig() {
         fridayReportHour: Number.isFinite(Number(parsed.fridayReportHour)) ? Number(parsed.fridayReportHour) : 16,
         oilMinKm: Number.isFinite(Number(parsed.oilMinKm)) && Number(parsed.oilMinKm) >= 1000
           ? Number(parsed.oilMinKm)
-          : 6500
+          : 6450
       };
     }
   } catch (err) {

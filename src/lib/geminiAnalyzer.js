@@ -184,17 +184,23 @@ ${rulesBlock}${groupRulesBlock}
    - هل توجد **صورة القطع أو المنتجات التي تم تغييرها**؟ إذا وجدت، صف القطع الظاهرة وركّز على مطابقتها مع النص المكتوب تحت الصور.
 2. قارن المعاملة الحالية مع:
    - جميع قواعد صاحب العمل المذكورة أعلاه.
-   - سجل السيارات السابق:
-     * **معيار تغيير الزيت (مهم جداً):** تغيير الزيت يُقاس بفرق قراءة عداد الكيلومترات فقط (**كل 6,500 إلى 7,000 كم**) وليس بعدد الأيام؛ فقد تغيّر السيارة الزيت خلال أسبوع واحد إذا قطعت المسافة. لذلك لا تنبّه على سرعة تغيير الزيت بناءً على الأيام! نبّه فقط إذا كان فرق العداد أقل من 6,500 كم، أو إذا كانت قراءة العداد أقل من القراءة السابقة للمركبة.
+   - **معيار تغيير الزيت والفلاتر (مهم جداً):**
+     * **تغيير الزيت المكينة وفلتر الزيت (السيفون):** كل **6,450 إلى 7,000 كم** بالعداد (وليس بعدد الأيام!).
+     * **فلاتر الهواء والديزل:** كل **19,500 إلى 20,000 كم** بالعداد.
+     * **زيت القير:** لا يُغيّر بالاستحقاق أبداً — يلزمه **تعميد / طلب** دائماً!
+     * **تعميد المسؤول:** إذا أرسل **مسؤول الطلبات (dispatcher)** نصاً أو **صورة + نص** مثل ("غيار زيت" أو "غيار زيت وفلاتر") بدون عبارة إنجاز، فهو **تعميد رسمي صامت** بغض النظر عن ممشى الزيت.
      * بالنسبة للقطع غير الاستهلاكية (مثل البطارية أو الكفرات أو الفحمات): نبّه إذا تكرر تغيير نفس القطعة خلال مدة قصيرة غير معتادة.
-     * تأكد من اكتمال الصور الثلاث (الاستمارة، العداد الكلي، القطع) ووضوحها وعدم وجود تناقض.
+     * تأكد من اكتمال الصور الثلاث (الاستمارة، العداد الكلي، القطع) ووضوحها وعدم وجود تناقض في تقارير التنفيذ.
 3. حدد الشركة/الفرع/القروب المعني: اعتمد اسم القروب (${chatName || 'غير محدد'}) أو الشركة الظاهرة في الاستمارة/النص، وطابقه مع قائمة الفروع إن ناسبت: ${JSON.stringify(branchList)}.
 4. إذا لاحظت أي خطأ، نقص صورة، قراءة شاذة، تناقض، أو شيء غريب يستحق تنبيه صاحب العمل في "الدردشة الخاصة"، فعّل \`hasObservationOrAnomaly: true\` واكتب رسالة تنبيه واضحة ومباشرة له بصيغة المساعد الشخصي (\`observationMessage\`).
 5. **القاعدة الذهبية — التمييز بين "طلب/إيميل شركة وارد" وبين "تقرير صيانة فني":**
-   - **طلب / إيميل / تحويل شركة وارد (isWorkOrderEmail: true):** أي رسالة نصية بدون صور (سواء برقم طلب وشرطات مثل 201504----، أو بيانات سائق/جوال/موقع/مدينة/لوحة/نوع صيانة مثل: "اللوحة: ... السائق: ... الجوال: ... الموقع: ... الصيانة: ..." أو "بخصوص تغيير الزيت لأن مشت 5000 / الاسم / المدينة / الجوال") بدون عبارات إنجاز واضحة ("تم تبديل / تم تغيير / تم الانتهاء / خلصنا"). هذه **طلبات واردة تُحفظ في الأرشيف فقط**؛ **ممنوع تماماً** طلب الصور الثلاث عليها أو الرد عليها في واتساب! اجعل لها: isWorkOrderEmail: true, isOrder: true, isOrderLookup: false, isVehicleMaintenance: false, missingItems: [], hasObservationOrAnomaly: false, shouldAutoReplyOnWhatsApp: false!
-   - **تقرير تنفيذ صيانة من الفني (isVehicleMaintenance: true):** رسالة تحتوي **صوراً** أو عبارة إنجاز واضحة ("تم تبديل / تم تغيير / تم تركيب / تم الانتهاء / عداد ...") — هذه فقط التي يُطبق عليها فحص الصور الثلاث (الاستمارة + العداد الكلي + القطع) والنص!
-   - **استفسار قبل التنفيذ / طلب إذن (isPreWorkInquiry: true):** عندما يرسل الفرع صورة لوحة/استمارة أو عداد (أو نصاً) ويكتب ما يدل على أنه يريد البدء قبل الشغل مثل ("يريد تغيير الزيت"، "يبغى يغير زيت"، "نغير له؟"، "جاي يغير بطارية"، "ممكن نغير له كفرات؟") بدون عبارات إنجاز. هنا **لم يركب القطعة بعد**! لا تطلب منه "صورة القطعة الجديدة" ولا تضعها في missingItems، واذكر الخدمة المطلوبة في requestedService (مثال: "زيت").
+   - **طلب / تعميد وارد (isWorkOrderEmail: true):**
+     * أي رسالة نصية بدون صور (برقم طلب أو بيانات سائق/لوحة/صيانة) بدون عبارات إنجاز.
+     * **أو** أي رسالة من **مسؤول الطلبات (dispatcher)** (حتى لو معها صورة للوحة + نص مثل "غيار زيت" أو "غيار زيت وفلاتر") ما لم تكن سؤالاً ("هل تم؟"). هذه **تعميدات تُحفظ صامتة في الأرشيف**؛ **ممنوع** طلب الصور الثلاث عليها أو الرد عليها!
+   - **تقرير تنفيذ صيانة من الفني (isVehicleMaintenance: true):** رسالة تحتوي **صوراً** وعبارة إنجاز ("تم تبديل / تم تغيير / تم تركيب / تم الانتهاء / عداد ...") — هذه فقط التي يُطبق عليها فحص الصور الثلاث (الاستمارة + العداد الكلي + القطع) والنص!
+   - **استفسار قبل التنفيذ / طلب استحقاق أو تغيير (isPreWorkInquiry: true):** عندما يرسل العامل صورة استمارة/لوحة أو عداد أو أرقام لوحة ويسأل ("هل أغير له؟"، "يريد تغيير الزيت"، "يبغى يغير زيت"، "نغير له؟"، "نغير فلتر هواء/ديزل؟"، "نغير زيت قير؟"). لا تضع أي صور في missingItems، واذكر الخدمة بدقة في requestedService (مثل "زيت مكينة" أو "زيت قير" أو "فلتر هواء وديزل"، أو اتركها فارغة "" إذا لم يحدد الخدمة).
    - **استفسار عن وجود طلب من الشركة (isOrderLookup: true):** رسالة من الفني أو مسؤول الورشة مثل ("هل لهذه المركبة طلب؟" أو "هل في طلب؟" أو "هل له طلب؟" مع صورة لوحة/استمارة أو رقم لوحة).
+   - **ملاحظة أسلوب الرد المقترح:** اجعل الرد دائماً **مفهوماً وبشرياً ومختصراً جداً** بدون إطالة.
    - **التحقق من إنجاز/تنفيذ طلب سابق (isCompletionCheck: true):** عندما يسأل مسؤول الطلبات أو المشرف هل تم إنجاز سيارة أو خدمة معينة مثل ("هل تم الطلب؟"، "هل تم؟"، "هل غيرتم الكفرات؟"، "هل غيرتم الزيت؟"، "خلصتم السيارة؟"، "وش صار على اللوحة ...؟"). اجعل isCompletionCheck: true وisOrderLookup: false واكتب الخدمة المقصودة بدقة في requestedService (مثلاً "كفرات" أو "زيت" أو "" إذا كان عاماً).
    - **مشكلة بين عميل والمركز أو شكوى/خلاف (isClientDisputeOrProblem: true):** إذا ذكر المرسل أي خلاف أو مشكلة مع عميل/سائق، رفض عميل، شكوى، خطأ صيانة، أو توقف عمل بسبب مشكلة؛ اجعل isClientDisputeOrProblem: true وhasObservationOrAnomaly: true وneedsAlert: true وobservationSeverity: "critical" واكتب السبب باختصار في problemSummary.
 6. **الرد التلقائي على المرسل أو المنشن في واتساب (shouldAutoReplyOnWhatsApp و mentionPhones):**
@@ -287,30 +293,45 @@ ${recentVehiclesBlock}
       : [];
 
     const isLookupFlag = Boolean(p.isOrderLookup);
-    const isPreWorkInquiryFlag = Boolean(p.isPreWorkInquiry);
-    const isCompletionCheckFlag = Boolean(p.isCompletionCheck);
-    const isProblemFlag = Boolean(p.isClientDisputeOrProblem);
-    const requestedService = String(p.requestedService || '').trim();
-    const problemSummary = String(p.problemSummary || p.alertReason || '').trim();
     const normMsgText = normalizeArabic(messageText);
     const hasCompletedActionWords =
       /(تم\s+(تغيير|تبديل|تركيب|اصلاح|فحص|الانتهاء|عمل|انجاز)|تمت\s+(الصيانه|صيانه|الخدمه)|انتهينا|خلصنا|غيرنا|بدلنا|ركبنا|مكتمل|جاهز)/.test(
         normMsgText
       );
+    const isPreWorkInquiryFlag =
+      !hasCompletedActionWords &&
+      Boolean(
+        p.isPreWorkInquiry ||
+          /(يريد\s+تغيير|يبغي\s+يغير|يبغى\s+يغير|يبي\s+يغير|هل\s*(اغير|نغير)|اغير\s*له|نغير\s*له|نسوي\s*له|نشتغل\s*فيها|تغيير\s*زيت\s*القير|غيار\s*زيت\s*قير|استحقاق)/.test(
+            normMsgText
+          )
+      );
+    const isCompletionCheckFlag = Boolean(p.isCompletionCheck);
+    const isProblemFlag = Boolean(p.isClientDisputeOrProblem);
+    const requestedService = String(p.requestedService || '').trim();
+    const problemSummary = String(p.problemSummary || p.alertReason || '').trim();
     const isDispatchOrOrderKeywords =
       /\d{4,7}\s*-{2,}/.test(messageText) ||
       /[A-HJ-NPR-Z0-9]{10,17}/i.test(messageText) ||
-      /(اللوحه|السائق|الجوال|الموقع|المدينه|الاسم|الصيانه|الخدمه المطلوبه|طلب صيانه|تعميد|بخصوص تغيير|مشت\s*[\d٠-٩]+|تغيير|تبديل|بطاريه|كفرات|زيت|فلتر|فحمات|بواجي)/.test(
+      /(اللوحه|السائق|الجوال|الموقع|المدينه|الاسم|الصيانه|الخدمه المطلوبه|طلب صيانه|تعميد|بخصوص تغيير|مشت\s*[\d٠-٩]+|غيار\s*زيت|تغيير|تبديل|بطاريه|كفرات|زيت|فلتر|فحمات|بواجي)/.test(
         normMsgText
       );
-    const isEmailOrderPattern =
-      imageParts.length === 0 &&
+    const isDispatcherOrderWithPhoto =
+      groupContext?.senderRole === 'dispatcher' &&
       !isLookupFlag &&
-      !isPreWorkInquiryFlag &&
       !isCompletionCheckFlag &&
       !isProblemFlag &&
       !hasCompletedActionWords &&
-      Boolean(p.isWorkOrderEmail || (isDispatchOrOrderKeywords && !p.odometerKm));
+      (Boolean(p.isWorkOrderEmail) || isDispatchOrOrderKeywords || Boolean(p.plateNumber));
+    const isEmailOrderPattern =
+      isDispatcherOrderWithPhoto ||
+      (imageParts.length === 0 &&
+        !isLookupFlag &&
+        !isPreWorkInquiryFlag &&
+        !isCompletionCheckFlag &&
+        !isProblemFlag &&
+        !hasCompletedActionWords &&
+        Boolean(p.isWorkOrderEmail || (isDispatchOrOrderKeywords && !p.odometerKm)));
 
     const suppressMissingChecks = isEmailOrderPattern || isPreWorkInquiryFlag || isCompletionCheckFlag || isProblemFlag || isLookupFlag;
     const effectiveMissingItems = suppressMissingChecks ? [] : missingItems;
@@ -404,7 +425,8 @@ ${recentVehiclesBlock}
       imageCount: imageParts.length,
       senderName,
       chatName,
-      branches: branchList
+      branches: branchList,
+      groupContext
     }),
     engine: result.reason === 'no-key' ? 'local-no-key' : 'local-fallback'
   };
@@ -621,7 +643,7 @@ ${
   };
 }
 
-function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = 'مرسل', chatName = '', branches }) {
+function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = 'مرسل', chatName = '', branches, groupContext = null }) {
   const norm = normalizeArabic(messageText);
   const matchedBranch =
     branches.find((b) => {
@@ -663,16 +685,17 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
   const requestedService = svcMatch ? svcMatch[1] : '';
 
   const isWorkOrderEmail =
-    imageCount === 0 &&
     !isOrderLookup &&
     !isPreWorkInquiry &&
     !isCompletionCheck &&
     !isClientDisputeOrProblem &&
     !isCompletedReport &&
-    (/\d{4,7}\s*-{2,}/.test(messageText) ||
-      Boolean(vinNumber) ||
-      /(اللوحه|السائق|الجوال|الموقع|المدينه|الاسم|الصيانه|الخدمه المطلوبه|طلب صيانه|تعميد|بخصوص تغيير|مشت\s*[\d٠-٩]+)/.test(norm) ||
-      isMaintenance);
+    ((groupContext?.senderRole === 'dispatcher' && (isMaintenance || Boolean(plateNumber) || Boolean(vinNumber))) ||
+      (imageCount === 0 &&
+        (/\d{4,7}\s*-{2,}/.test(messageText) ||
+          Boolean(vinNumber) ||
+          /(اللوحه|السائق|الجوال|الموقع|المدينه|الاسم|الصيانه|الخدمه المطلوبه|طلب صيانه|تعميد|بخصوص تغيير|مشت\s*[\d٠-٩]+)/.test(norm) ||
+          isMaintenance)));
 
   const missingItems = [];
   if (!isWorkOrderEmail && !isPreWorkInquiry && !isCompletionCheck && !isClientDisputeOrProblem && !isOrderLookup) {

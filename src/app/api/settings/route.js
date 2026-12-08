@@ -17,7 +17,7 @@ export async function GET() {
     dailyReportHour: fbSettings?.dailyReportHour ?? cfg.dailyReportHour ?? 21,
     fridayReportEnabled: fbSettings?.fridayReportEnabled ?? cfg.fridayReportEnabled ?? true,
     fridayReportHour: fbSettings?.fridayReportHour ?? cfg.fridayReportHour ?? 16,
-    oilMinKm: fbSettings?.oilMinKm ?? cfg.oilMinKm ?? 6500
+    oilMinKm: fbSettings?.oilMinKm ?? cfg.oilMinKm ?? 6450
   };
   return NextResponse.json({
     hasApiKey: Boolean(cfg.geminiApiKey || process.env.GEMINI_API_KEY),

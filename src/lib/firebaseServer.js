@@ -13,7 +13,7 @@ export const DEFAULT_BUSINESS_RULES = [
     id: 'rule_odometer_check',
     title: 'تدقيق عداد الكيلومترات وتكرار القطع',
     detail:
-      'إذا كانت قراءة عداد الكيلومترات أقل من القراءة المسجلة سابقاً لنفس السيارة، أو تغير الزيت قبل قطع مسافة 6,500 - 7,000 كم عن آخر تغيير زيت، أو تكررت قطعة غير استهلاكية خلال مدة قصيرة، أرسل تنبيهاً للمدير فوراً. (تغيير الزيت خلال أسبوع طبيعي تماماً إذا كان فرق العداد 6,500 كم فأكثر).',
+      'إذا كانت قراءة عداد الكيلومترات أقل من القراءة المسجلة سابقاً لنفس السيارة، أو تغير الزيت قبل قطع مسافة 6,450 - 7,000 كم (أو فلاتر الهواء/الديزل قبل 19,500 - 20,000 كم)، أو تكررت قطعة غير استهلاكية خلال مدة قصيرة، أرسل تنبيهاً فوراً.',
     active: true,
     createdAt: 1700000000001
   }
@@ -785,7 +785,7 @@ export async function auditVehicleHistoryInFirebase({
   odometerKm = null,
   partsChanged = [],
   rawMessage = '',
-  minOilKm = 6500,
+  minOilKm = 6450,
   excludeMsgId = '',
   nowMs = Date.now()
 }) {
@@ -989,8 +989,10 @@ export async function buildDailyManagerSummaryText({ nowMs = Date.now() } = {}) 
 }
 
 const SERVICE_CATEGORIES = [
+  { id: 'gearbox_oil', label: 'زيت قير', re: /(زيت\s*(?:ال)?(?:قير|جير|تروس|دبل)|غيار\s*(?:ال)?(?:قير|جير)|gear\s*oil|\batf\b)/i },
+  { id: 'air_diesel_filters', label: 'فلاتر الهواء والديزل', re: /(فلتر\s*(?:ال)?هواء|فلتر\s*(?:ال)?ديزل|فلاتر\s*(?:ال)?(?:هواء|ديزل)|هواء\s*و\s*ديزل|air\s*filter|diesel\s*filter|fuel\s*filter)/i },
   { id: 'tires', label: 'كفرات', re: /(كفر|كفرات|اطار|اطارات|تاير|ترصيص|ميزان|\btires?\b)/i },
-  { id: 'oil', label: 'تغيير زيت', re: /(زيت|غيار\s*زيت|تبديل\s*زيت|\boil\b)/i },
+  { id: 'oil', label: 'زيت مكينة', re: /(زيت\s*(?:مكينه|محرك)|غيار\s*زيت|تبديل\s*زيت|تغيير\s*زيت|سيفون|فلتر\s*زيت|\bengine\s*oil\b|\boil\b|زيت)/i },
   { id: 'battery', label: 'بطارية', re: /(بطاريه|بطاريات|\bbattery\b)/i },
   { id: 'brakes', label: 'فحمات / فرامل', re: /(فحمات|قماش|اقمشه|هوبات|فرامل|\bbrakes?\b)/i },
   { id: 'sparks', label: 'بواجي', re: /(بواجي|شمعات|\bsparks?\b)/i },
@@ -1006,7 +1008,16 @@ export function extractServiceCategories(text = '') {
     .replace(/[أإآ]/g, 'ا')
     .replace(/[ة]/g, 'ه')
     .replace(/[ى]/g, 'ي');
-  return SERVICE_CATEGORIES.filter((cat) => cat.re.test(norm)).map((cat) => cat.id);
+  const matched = SERVICE_CATEGORIES.filter((cat) => cat.re.test(norm)).map((cat) => cat.id);
+  // Prevent "زيت قير" alone from also matching engine "oil" unless engine oil / siphon is also mentioned
+  if (matched.includes('gearbox_oil') && matched.includes('oil')) {
+    const strippedGearbox = norm.replace(/(زيت\s*(?:ال)?(?:قير|جير|تروس|دبل)|غيار\s*(?:ال)?(?:قير|جير))/gi, ' ');
+    const engineOilCat = SERVICE_CATEGORIES.find((c) => c.id === 'oil');
+    if (!engineOilCat.re.test(strippedGearbox)) {
+      return matched.filter((id) => id !== 'oil');
+    }
+  }
+  return matched;
 }
 
 export function getServiceLabels(catIds = []) {
@@ -1145,5 +1156,134 @@ export async function lookupVehicleExecutionByService({
     exactMatch: exactRaw ? formatItem(exactRaw) : null,
     otherExecutions: othersRaw.map(formatItem),
     askedLabel
+  };
+}
+
+/**
+ * Deterministic eligibility engine (نظام الاستحقاق) when no active تعميد exists:
+ * - Engine oil + siphon: 6,450 - 7,000+ km (remaining computed against 7,000 km)
+ * - Air / diesel filters: 19,500 - 20,000+ km (remaining computed against 20,000 km)
+ * - Gearbox oil: ALWAYS requires تعميد (never automatic استحقاق)
+ */
+export async function checkServiceEligibilityInFirebase({
+  plateNumber = '',
+  vinNumber = '',
+  odometerKm = null,
+  requestedService = '',
+  queryText = '',
+  excludeMsgId = '',
+  oilMinKm = 6450,
+  oilTargetKm = 7000,
+  filterMinKm = 19500,
+  filterTargetKm = 20000,
+  maxAgeDays = 80
+} = {}) {
+  const askedCats = extractServiceCategories(`${requestedService || ''} ${queryText || ''}`);
+  const wantsGearbox = askedCats.includes('gearbox_oil');
+  const wantsOil = askedCats.includes('oil');
+  const wantsAirDiesel = askedCats.includes('air_diesel_filters');
+  const wantsOtherTaameedOnly = askedCats.some(
+    (c) => !['oil', 'air_diesel_filters', 'gearbox_oil'].includes(c)
+  );
+
+  const currKm = typeof odometerKm === 'number' && Number.isFinite(odometerKm) ? odometerKm : null;
+
+  if (askedCats.length === 0) {
+    return {
+      status: 'needs_service',
+      askedCats,
+      currKm
+    };
+  }
+
+  if (wantsGearbox || (wantsOtherTaameedOnly && !wantsOil && !wantsAirDiesel)) {
+    return {
+      status: 'requires_taameed',
+      isGearbox: wantsGearbox,
+      askedLabel: getServiceLabels(askedCats).join('، '),
+      askedCats,
+      currKm
+    };
+  }
+
+  if (currKm === null) {
+    return {
+      status: 'needs_odometer',
+      askedLabel: getServiceLabels(askedCats).join('، '),
+      askedCats,
+      currKm: null
+    };
+  }
+
+  const vehiclesRaw = await rtdbGet('vehicles');
+  const cutoff = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
+  const history = vehiclesRaw && typeof vehiclesRaw === 'object'
+    ? Object.values(vehiclesRaw)
+        .filter((v) => {
+          if (!v) return false;
+          if (excludeMsgId && v.messageId === excludeMsgId) return false;
+          if (v.createdAt && v.createdAt < cutoff) return false;
+          if (typeof v.odometerKm !== 'number' || !Number.isFinite(v.odometerKm)) return false;
+          return doesVehicleStrictlyMatch(v.plateNumber, v.vinNumber, plateNumber, vinNumber);
+        })
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+    : [];
+
+  const evaluateCategory = (catId, label, minKm, targetKm) => {
+    const prev = history.find((v) => {
+      const vt = [...(Array.isArray(v.partsChanged) ? v.partsChanged : []), v.rawMessage || ''].join(' ');
+      return extractServiceCategories(vt).includes(catId);
+    });
+    if (!prev) {
+      return { catId, label, state: 'no_history' };
+    }
+    const kmDiff = currKm - prev.odometerKm;
+    if (kmDiff < 0) {
+      return {
+        catId,
+        label,
+        state: 'odometer_mismatch',
+        prevKm: prev.odometerKm,
+        currKm,
+        kmDiff
+      };
+    }
+    if (kmDiff >= minKm) {
+      return {
+        catId,
+        label,
+        state: 'eligible',
+        prevKm: prev.odometerKm,
+        currKm,
+        kmDiff,
+        dateStr: prev.createdAt ? new Date(prev.createdAt).toLocaleDateString('ar-SA') : ''
+      };
+    }
+    return {
+      catId,
+      label,
+      state: 'not_eligible',
+      prevKm: prev.odometerKm,
+      currKm,
+      kmDiff,
+      remainingKm: Math.max(0, targetKm - kmDiff),
+      targetKm,
+      dateStr: prev.createdAt ? new Date(prev.createdAt).toLocaleDateString('ar-SA') : ''
+    };
+  };
+
+  const results = [];
+  if (wantsOil) {
+    results.push(evaluateCategory('oil', 'الزيت', oilMinKm, oilTargetKm));
+  }
+  if (wantsAirDiesel) {
+    results.push(evaluateCategory('air_diesel_filters', 'فلاتر الهواء والديزل', filterMinKm, filterTargetKm));
+  }
+
+  return {
+    status: 'evaluated',
+    askedCats,
+    currKm,
+    results
   };
 }
