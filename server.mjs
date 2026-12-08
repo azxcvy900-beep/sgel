@@ -589,12 +589,17 @@ function createWhatsAppManager() {
                           analysis.mentionPhones?.length > 0 ? analysis.mentionPhones : ['0539893200'];
                         analysis.mentionPhones = mentionPhones;
                         const mentionTag = `@${normalizePhoneDigits(mentionPhones[0])} `;
-                        analysis.suggestedReply = `انتظر ⏳ ${mentionTag}هل يوجد طلب لهذه المركبة؟${label ? ` (${label})` : ''}`;
+                        const unclearPlate = !analysis.plateNumber && !analysis.vinNumber;
+                        analysis.suggestedReply = unclearPlate
+                          ? `انتظر ⏳ ${mentionTag}لم تتضح اللوحة في الصورة، هل يوجد طلب لهذه المركبة؟`
+                          : `انتظر ⏳ ${mentionTag}هل يوجد طلب لهذه المركبة؟${label ? ` (${label})` : ''}`;
                         analysis.shouldAutoReplyOnWhatsApp = true;
                         analysis.hasObservationOrAnomaly = true;
                         analysis.observationSeverity = 'warning';
                         analysis.alertTitle = `بانتظار رد المسؤول (${analysis.plateNumber || analysis.vinNumber || batch.chatName})`;
-                        analysis.observationMessage = `لم يُعثر على إيميل/طلب مسجل للمركبة — تم إبلاغ الفني بالانتظار والإشارة لمدير الصيانة.`;
+                        analysis.observationMessage = unclearPlate
+                          ? `لم تتضح اللوحة في الصورة المرفقة — تم توجيه الاستفسار للمسؤول في القروب.`
+                          : `لم يُعثر على إيميل/طلب مسجل للمركبة — تم إبلاغ الفني بالانتظار والإشارة لمدير الصيانة.`;
                       }
                     }
 

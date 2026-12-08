@@ -209,11 +209,25 @@ function canonicalSaudiPlate(str) {
   const norm = normalizePlateCompact(str);
   const digits = norm.replace(/[^\d]/g, '');
   const rawLetters = norm.replace(/[\d]/g, '');
-  const mappedLetters = Array.from(rawLetters)
-    .map((ch) => SAUDI_AR_TO_EN[ch] || ch)
-    .sort()
-    .join('');
-  return { digits, letters: mappedLetters, combined: `${mappedLetters}${digits}` };
+  const mapped = Array.from(rawLetters).map((ch) => SAUDI_AR_TO_EN[ch] || ch);
+  return {
+    digits,
+    letters: mapped.join(''),
+    lettersRev: mapped.slice().reverse().join(''),
+    raw: norm
+  };
+}
+
+function extractPlateCandidatesFromLine(line = '') {
+  const out = [];
+  const str = String(line || '');
+  // Match Arabic+digits or digits+Arabic or English+digits or digits+English within a close token
+  const regex = /(?:[أ-ي]\s*[أ-ي]\s*[أ-ي]\s*\d{1,4}|\d{1,4}\s*[أ-ي]\s*[أ-ي]\s*[أ-ي]|[A-Za-z]{2,3}\s*\d{1,4}|\d{1,4}\s*[A-Za-z]{2,3})/g;
+  let m;
+  while ((m = regex.exec(str)) !== null) {
+    out.push(m[0]);
+  }
+  return out;
 }
 
 function isInquiryOrBotText(text = '') {
@@ -244,7 +258,8 @@ export async function searchActiveRequestsInFirebase({
   plateNumber = '',
   vinNumber = '',
   queryText = '',
-  maxAgeDays = 90
+  maxAgeDays = 90,
+  strictPlateOrVin = false
 } = {}) {
   const cutoffMs = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
   const [ordersData, messagesData, vehiclesData] = await Promise.all([
@@ -254,26 +269,46 @@ export async function searchActiveRequestsInFirebase({
   ]);
 
   const normPlate = normalizePlateCompact(plateNumber);
-  const plateDigits = normPlate.replace(/[^\d]/g, '');
-  const plateLetters = normPlate.replace(/[\d]/g, '');
+  const qPlateCanon = canonicalSaudiPlate(plateNumber);
   const normVin = normalizeVinCompact(vinNumber);
 
   // Extract possible VIN tokens & keywords from free-form queryText
   const queryVinTokens = (String(queryText || '').toUpperCase().match(/[A-HJ-NPR-Z0-9]{10,17}/g) || []).map(
     normalizeVinCompact
   );
-  const queryNormWords = String(queryText || '')
-    .toLowerCase()
-    .replace(/[أإآ]/g, 'ا')
-    .replace(/[ة]/g, 'ه')
-    .split(/\s+/)
-    .map((w) => w.trim())
-    .filter((w) => w.length >= 2 && !['هل', 'في', 'على', 'من', 'الى', 'عن', 'طلب', 'السيارة', 'المركبة', 'هذه', 'هاذي', 'له'].includes(w));
+
+  // In strict vehicle lookup mode (WhatsApp "هل لها طلب"), refuse matching if we have neither valid plate nor VIN
+  if (strictPlateOrVin && (!qPlateCanon.digits || qPlateCanon.digits.length < 2) && (!normVin || normVin.length < 6) && queryVinTokens.length === 0) {
+    return { orders: [], messages: [], vehicles: [] };
+  }
+
+  const queryNormWords = strictPlateOrVin
+    ? []
+    : String(queryText || '')
+        .toLowerCase()
+        .replace(/[أإآ]/g, 'ا')
+        .replace(/[ة]/g, 'ه')
+        .split(/\s+/)
+        .map((w) => w.trim())
+        .filter((w) => w.length >= 2 && !['هل', 'في', 'على', 'من', 'الى', 'عن', 'طلب', 'السيارة', 'المركبة', 'هذه', 'هاذي', 'له', 'لها'].includes(w));
+
+  const matchesExactPlateCandidate = (candidateStr) => {
+    if (!qPlateCanon.digits) return 0;
+    const c = canonicalSaudiPlate(candidateStr);
+    if (!c.digits || c.digits !== qPlateCanon.digits) return 0;
+    if (c.raw === normPlate) return 100;
+    if (
+      qPlateCanon.letters &&
+      c.letters &&
+      (c.letters === qPlateCanon.letters || c.letters === qPlateCanon.lettersRev)
+    ) {
+      return 96;
+    }
+    return 0;
+  };
 
   const scoreItem = (fieldsText, itemVin = '', itemPlate = '') => {
-    const compactAll = normalizePlateCompact(fieldsText);
     const compactVinAll = normalizeVinCompact(fieldsText);
-    const iPlate = normalizePlateCompact(itemPlate);
     const iVin = normalizeVinCompact(itemVin);
 
     let score = 0;
@@ -285,21 +320,38 @@ export async function searchActiveRequestsInFirebase({
       if (qv.length >= 8 && (iVin.includes(qv) || compactVinAll.includes(qv))) score += 90;
     }
 
-    if (normPlate && normPlate.length >= 3) {
-      const qCanon = canonicalSaudiPlate(normPlate);
-      const iCanon = canonicalSaudiPlate(iPlate || fieldsText);
-      if (iPlate && iPlate === normPlate) score += 100;
-      else if (qCanon.digits.length >= 3 && qCanon.letters.length >= 2 && iCanon.digits === qCanon.digits && iCanon.letters === qCanon.letters) {
-        score += 95;
-      } else if (compactAll.includes(normPlate)) score += 85;
-      else if (plateDigits.length >= 3 && plateLetters.length >= 2) {
-        const hasDigits = compactAll.includes(plateDigits) || extractNumbersToken(fieldsText).includes(plateDigits);
-        const hasLetters = compactAll.includes(plateLetters);
-        if (hasDigits && hasLetters) score += 75;
+    if (normPlate && normPlate.length >= 3 && qPlateCanon.digits) {
+      // 1) Check explicit plate field first
+      if (itemPlate) {
+        score = Math.max(score, matchesExactPlateCandidate(itemPlate));
+      }
+      // 2) Check per-line extracted plate candidates so letters from car 1 never mix with digits from car 2
+      if (score === 0) {
+        const lines = String(fieldsText || '').split(/\n+/);
+        for (const line of lines) {
+          for (const cand of extractPlateCandidatesFromLine(line)) {
+            const pts = matchesExactPlateCandidate(cand);
+            if (pts > score) score = pts;
+          }
+          // Also check strict boundary regex on the line directly
+          const digitBoundary = new RegExp(`(?:^|[^\\d])${qPlateCanon.digits}(?:$|[^\\d])`);
+          if (score === 0 && digitBoundary.test(line)) {
+            const compactLine = normalizePlateCompact(line);
+            const hasExactLetters =
+              qPlateCanon.letters &&
+              extractPlateCandidatesFromLine(line).some((cand) => {
+                const cc = canonicalSaudiPlate(cand);
+                return cc.letters === qPlateCanon.letters || cc.letters === qPlateCanon.lettersRev;
+              });
+            if (hasExactLetters || compactLine.includes(normPlate)) {
+              score = 88;
+            }
+          }
+        }
       }
     }
 
-    if (score === 0 && queryNormWords.length > 0 && !normPlate && !normVin) {
+    if (score === 0 && !strictPlateOrVin && queryNormWords.length > 0 && !normPlate && !normVin) {
       const lowerField = normalizePlateCompact(fieldsText).toLowerCase();
       let wordHits = 0;
       for (const w of queryNormWords) {
@@ -421,7 +473,8 @@ export async function lookupPriorVehicleRequestSummary({
     plateNumber,
     vinNumber,
     queryText,
-    maxAgeDays
+    maxAgeDays,
+    strictPlateOrVin: true
   });
 
   const excluded = new Set(excludeMsgIds.filter(Boolean));

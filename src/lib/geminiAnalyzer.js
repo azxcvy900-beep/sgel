@@ -55,9 +55,13 @@ async function callGeminiJson({ systemPrompt, userParts, apiKey, temperature = 0
 
   const hasImages = Array.isArray(userParts) && userParts.length > 1;
   const timeoutMs = timeoutOverrideMs || (hasImages ? 22000 : 14000);
+  // Use sharper Vision models first when photos are attached (reading tiny plate digits/letters)
+  const modelsToTry = hasImages
+    ? ['gemini-3-flash-preview', 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest']
+    : CANDIDATE_MODELS;
   let lastReason = 'failed';
 
-  for (const model of CANDIDATE_MODELS) {
+  for (const model of modelsToTry) {
     try {
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: 'POST',
@@ -152,7 +156,8 @@ export async function analyzeMessageWithGemini({
 ${rulesBlock}
 
 مهامك الأساسية عند فحص أي رسالة واردة (نص + صور مرفقة إن وجدت):
-1. افحص جميع الصور المرفقة بدقة:
+1. افحص جميع الصور المرفقة بدقة فائقة:
+   - **دقة قراءة لوحة السيارة السعودية (هام جداً):** اللوحة السعودية تحتوي صفاً علوياً بالأحرف العربية والأرقام الهندية (مثال: 6734 س أ ق) وصفاً سفلياً بالحروف والأرقام الإنجليزية المطابقة لها (6734 QAS). اقرأ **كلا الصفين** وطابق كل حرف عربي مع الإنجليزي المقابل (أ=A، ب=B، ح=J، د=D، ر=R، س=S، ص=X، ط=T، ع=E، ق=G، ك=K، ل=L، م=Z، ن=N، هـ=H، و=U، ي=V) وكل رقم بدقة 100%؛ وإذا كانت الصورة غير واضحة فلا تخمن رقماً مقارباً بل اترك plateNumber فارغاً!
    - هل توجد **صورة استمارة السيارة**؟ إذا وجدت، اقرأ رقم اللوحة، نوع/موديل السيارة، واسم المالك/الشركة.
    - هل توجد **صورة عداد الكيلومترات الكلي**؟ إذا وجدت، اقرأ رقم الكيلومترات الرقمي/الميكانيكي بدقة (كعدد صحيح بدون فواصل).
    - هل توجد **صورة القطع أو المنتجات التي تم تغييرها**؟ إذا وجدت، صف القطع الظاهرة وركّز على مطابقتها مع النص المكتوب تحت الصور.
