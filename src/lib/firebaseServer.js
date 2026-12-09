@@ -1,21 +1,56 @@
 const RTDB_BASE = 'https://sjel-58f26-default-rtdb.firebaseio.com/whatsapp_monitor';
 
+export const CONSOLIDATED_COMPANY_SUMMARY =
+  'نظام مراقبة لـ 19 قروب صيانة (3 أطراف: العمال ومسؤولو الورش، فريق المنسقين، ومسؤول الطلبات). يلتزم بالردود القصيرة البشرية بدون ذكر رقم الهيكل: (1) التعميد الوارد من المسؤول يُحفظ صامتاً ويؤكد عند السؤال (< 30 يوم: نعم هذا طلبها 👆، >= 30 يوم: سؤال المسؤول هل ساري أم أغلق، والملغي مقفول). (2) الاستحقاق: زيت المكينة والسيفون كل 6,450–7,000 كم، وفلاتر الهواء والديزل والمكيف كل 19,500–20,000 كم، وزيت القير تعميد فقط. (3) عند الشك أو الحيرة يسأل المدير فوراً على واتسابه الخاص.';
+
 export const DEFAULT_BUSINESS_RULES = [
   {
     id: 'rule_car_3photos',
     title: 'اكتمال صور صيانة السيارة الثلاث + النص',
     detail:
-      'كل معاملة سيارة في قروبات الشركات يجب أن تتضمن 3 صور: (1) صورة الاستمارة، (2) صورة عداد الكيلومترات الكلي، (3) صورة القطع أو المنتجات التي تم تغييرها، مع نص أسفل الصور يوضح ما تم القيام به.',
+      'كل تقرير تنفيذ صيانة في القروبات يجب أن يتضمن 3 صور: (1) صورة الاستمارة، (2) صورة العداد الكلي، (3) صورة القطع/الزيت الجديد، مع نص يوضح ما تم تغييره. وعند اكتمالها ومطابقتها يتم التفاعل بعلامة (✅).',
     active: true,
     createdAt: 1700000000000
   },
   {
     id: 'rule_odometer_check',
-    title: 'تدقيق عداد الكيلومترات وتكرار القطع',
+    title: 'تدقيق العداد الكلي (ليس عداد الرحلات) ومطابقة اللوحة',
     detail:
-      'إذا كانت قراءة عداد الكيلومترات أقل من القراءة المسجلة سابقاً لنفس السيارة، أو تغير الزيت قبل قطع مسافة 6,450 - 7,000 كم (أو فلاتر الهواء/الديزل قبل 19,500 - 20,000 كم)، أو تكررت قطعة غير استهلاكية خلال مدة قصيرة، أرسل تنبيهاً فوراً.',
+      'يجب أن تكون صورة العداد للعداد الكلي (ODO) وليس عداد الرحلات (Trip)، وأن لا تقل القراءة عن المسجل سابقاً، مع مطابقة اللوحة بين الصورة والاستمارة والنص، وتنسيقها بأحرف عربية وأرقام إنجليزية.',
     active: true,
     createdAt: 1700000000001
+  },
+  {
+    id: 'rule_taameed_vs_estihqaq',
+    title: 'نظام التعميد مقابل الاستحقاق (الزيوت والفلاتر)',
+    detail:
+      'إذا وُجد تعميد (< 30 يوماً و غير ملغي) يُعتمد فوراً بغض النظر عن الممشى. عند عدم وجود تعميد: زيت المكينة وفلتر الزيت (السيفون) كل 6,450–7,000 كم؛ فلاتر الهواء والديزل والمكيف كل 19,500–20,000 كم؛ وزيت القير يلزمه تعميد دائماً.',
+    active: true,
+    createdAt: 1700000000002
+  },
+  {
+    id: 'rule_silent_orders_and_cancel',
+    title: 'صمت طلبات الإيميل/التعميد وإلغاء الطلبات',
+    detail:
+      'الطلبات/الإيميلات الواردة وطلبات مسؤول الطلبات (حتى بصورة لوحة + غيار زيت) تُحفظ صامتة كتعميد مفتوح ولا يُطلب عليها صور ثلاث. وعند وصول "تم إلغاء الطلب" أو "ملغي" يُقفل الطلب فوراً.',
+    active: true,
+    createdAt: 1700000000003
+  },
+  {
+    id: 'rule_human_short_replies',
+    title: 'اختصار الردود ومنع رقم الهيكل وفصل المركبات',
+    detail:
+      'تكون الردود في القروبات قصيرة وبشرية بدون ذكر رقم الهيكل (VIN) أو ممشى الكيلومترات الزائد، وفصل كل مركبة عن الأخرى في الطلبات المتعددة، ومتابعة حالات "جاري العمل" حتى تكتمل.',
+    active: true,
+    createdAt: 1700000000004
+  },
+  {
+    id: 'rule_ask_manager_uncertain',
+    title: 'سؤال المدير عند الحيرة أو عدم وضوح الحالة',
+    detail:
+      'عند أي رسالة أو صورة أو موقف جديد يحتار فيه النظام أو تكون اللوحة/النية غير واضحة، لا يخمن في القروب بل يسأل المدير مباشرة على الخاص ليتعلم الحكم الصحيح.',
+    active: true,
+    createdAt: 1700000000005
   }
 ];
 
@@ -90,6 +125,46 @@ export async function clearPrivateChatFromFirebase() {
   } catch (err) {
     console.warn('Firebase clear privateChat error:', err.message);
     return false;
+  }
+}
+
+export async function pushPendingClarificationToFirebase(item) {
+  const ok = await rtdbPut(`pendingClarifications/${item.id}`, item);
+  try {
+    const all = await rtdbGet('pendingClarifications');
+    if (all && typeof all === 'object') {
+      const sorted = Object.values(all)
+        .filter(Boolean)
+        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+      if (sorted.length > 15) {
+        const toDel = sorted.slice(0, sorted.length - 15);
+        await Promise.all(
+          toDel.map((x) =>
+            fetch(`${RTDB_BASE}/pendingClarifications/${x.id}.json`, { method: 'DELETE' }).catch(() => {})
+          )
+        );
+      }
+    }
+  } catch {}
+  return ok;
+}
+
+export async function getOpenClarificationsFromFirebase(limit = 8) {
+  const data = await rtdbGet('pendingClarifications');
+  if (!data || typeof data !== 'object') return [];
+  return Object.values(data)
+    .filter((c) => c && !c.resolved)
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+    .slice(0, limit);
+}
+
+export async function resolveClarificationsInFirebase(ids = []) {
+  for (const id of ids || []) {
+    if (!id) continue;
+    await patchFirebaseNode(`pendingClarifications/${id}`, {
+      resolved: true,
+      resolvedAt: Date.now()
+    });
   }
 }
 
@@ -1111,13 +1186,13 @@ export async function buildDailyManagerSummaryText({ nowMs = Date.now() } = {}) 
 
 const SERVICE_CATEGORIES = [
   { id: 'gearbox_oil', label: 'زيت قير', re: /(زيت\s*(?:ال)?(?:قير|جير|تروس|دبل)|غيار\s*(?:ال)?(?:قير|جير)|gear\s*oil|\batf\b)/i },
-  { id: 'air_diesel_filters', label: 'فلاتر الهواء والديزل', re: /(فلتر\s*(?:ال)?هواء|فلتر\s*(?:ال)?ديزل|فلاتر\s*(?:ال)?(?:هواء|ديزل)|هواء\s*و\s*ديزل|air\s*filter|diesel\s*filter|fuel\s*filter)/i },
+  { id: 'air_diesel_filters', label: 'فلاتر الهواء والديزل والمكيف', re: /(فلتر\s*(?:ال)?هواء|فلتر\s*(?:ال)?ديزل|فلتر\s*(?:ال)?مكيف|فلاتر\s*(?:ال)?(?:هواء|ديزل|مكيف)|هواء\s*و\s*ديزل|air\s*filter|diesel\s*filter|fuel\s*filter|cabin\s*filter|ac\s*filter)/i },
   { id: 'tires', label: 'كفرات', re: /(كفر|كفرات|اطار|اطارات|تاير|ترصيص|ميزان|\btires?\b)/i },
   { id: 'oil', label: 'زيت مكينة', re: /(زيت\s*(?:مكينه|محرك)|غيار\s*زيت|تبديل\s*زيت|تغيير\s*زيت|سيفون|فلتر\s*زيت|\bengine\s*oil\b|\boil\b|زيت)/i },
   { id: 'battery', label: 'بطارية', re: /(بطاريه|بطاريات|\bbattery\b)/i },
   { id: 'brakes', label: 'فحمات / فرامل', re: /(فحمات|قماش|اقمشه|هوبات|فرامل|\bbrakes?\b)/i },
   { id: 'sparks', label: 'بواجي', re: /(بواجي|شمعات|\bsparks?\b)/i },
-  { id: 'ac', label: 'مكيف / فريون', re: /(مكيف|فريون|كمبروسر|\ba\/?c\b)/i },
+  { id: 'ac', label: 'مكيف / فريون', re: /(فريون|كمبروسر|تكييف|(?:^|\s)(?:ال)?مكيف(?=\s|$)|\ba\/?c\b)/i },
   { id: 'suspension', label: 'عضلات / مساعدات', re: /(?:^|\s)(مساعد|مساعدات|مقص|مقصات|اذرعه|جلب|عكس|عكوس|ركبه|الركبه)(?=\s|$)/i },
   { id: 'belt', label: 'سيور', re: /(سير\s*مكينه|سيور|بكره|\bbelts?\b)/i },
   { id: 'radiator', label: 'رديتر / تبريد', re: /(رديتر|اديتر|مويه\s*رديتر|طرمبه\s*ماء|\bradiator\b)/i },
@@ -1135,7 +1210,17 @@ export function extractServiceCategories(text = '') {
     const strippedGearbox = norm.replace(/(زيت\s*(?:ال)?(?:قير|جير|تروس|دبل)|غيار\s*(?:ال)?(?:قير|جير))/gi, ' ');
     const engineOilCat = SERVICE_CATEGORIES.find((c) => c.id === 'oil');
     if (!engineOilCat.re.test(strippedGearbox)) {
-      return matched.filter((id) => id !== 'oil');
+      const idx = matched.indexOf('oil');
+      if (idx >= 0) matched.splice(idx, 1);
+    }
+  }
+  // Prevent "فلتر مكيف" alone from also matching generic "ac" (freon/compressor) unless freon/ac repair is separately mentioned
+  if (matched.includes('air_diesel_filters') && matched.includes('ac')) {
+    const strippedAcFilter = norm.replace(/(فلتر\s*(?:ال)?مكيف|فلاتر\s*(?:ال)?مكيف)/gi, ' ');
+    const acCat = SERVICE_CATEGORIES.find((c) => c.id === 'ac');
+    if (!acCat.re.test(strippedAcFilter)) {
+      const idx = matched.indexOf('ac');
+      if (idx >= 0) matched.splice(idx, 1);
     }
   }
   return matched;
@@ -1398,7 +1483,7 @@ export async function checkServiceEligibilityInFirebase({
     results.push(evaluateCategory('oil', 'الزيت', oilMinKm, oilTargetKm));
   }
   if (wantsAirDiesel) {
-    results.push(evaluateCategory('air_diesel_filters', 'فلاتر الهواء والديزل', filterMinKm, filterTargetKm));
+    results.push(evaluateCategory('air_diesel_filters', 'فلاتر الهواء والديزل والمكيف', filterMinKm, filterTargetKm));
   }
 
   return {

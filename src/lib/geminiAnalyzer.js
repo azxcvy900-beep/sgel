@@ -26,10 +26,10 @@ function normalizeArabic(str) {
     .trim();
 }
 
-function sanitizeImagePart(img) {
-  if (!img) return null;
-  let base64 = typeof img === 'string' ? img : img.base64 || img.data || '';
-  let mimeType = (typeof img === 'object' && img.mimeType) || 'image/jpeg';
+function sanitizeMediaPart(item) {
+  if (!item) return null;
+  let base64 = typeof item === 'string' ? item : item.base64 || item.data || '';
+  let mimeType = (typeof item === 'object' && item.mimeType) || 'image/jpeg';
 
   const dataUrlMatch = base64.match(/^data:([^;]+);base64,(.+)$/);
   if (dataUrlMatch) {
@@ -175,6 +175,7 @@ function formatRulesForPrompt(rulesContext) {
 export async function analyzeMessageWithGemini({
   messageText = '',
   images = [],
+  mediaAttachments = [],
   senderName = 'مرسل',
   phone = '',
   chatName = '',
@@ -189,8 +190,13 @@ export async function analyzeMessageWithGemini({
   const branchList = Array.isArray(branches) && branches.length > 0 ? branches : DEFAULT_BRANCHES;
   const imageParts = (Array.isArray(images) ? images : [])
     .slice(0, 6)
-    .map(sanitizeImagePart)
+    .map(sanitizeMediaPart)
     .filter(Boolean);
+  const extraMediaParts = (Array.isArray(mediaAttachments) ? mediaAttachments : [])
+    .slice(0, 3)
+    .map(sanitizeMediaPart)
+    .filter(Boolean);
+  const allMediaParts = [...imageParts, ...extraMediaParts];
 
   const rulesBlock = formatRulesForPrompt(rulesContext);
   const dispatcherPhoneLabel = groupContext?.dispatcherPhones?.[0] || '0539893200';
@@ -233,50 +239,58 @@ export async function analyzeMessageWithGemini({
 ${rulesBlock}${groupRulesBlock}
 
 مهامك الأساسية عند فحص أي رسالة واردة (نص + صور مرفقة إن وجدت):
-1. افحص جميع الصور المرفقة بدقة فائقة:
+1. افحص جميع المرفقات بدقة فائقة (الصور، الرسائل الصوتية، وملفات PDF إن وجدت):
    - **دقة قراءة لوحة السيارة السعودية (هام جداً):** اللوحة السعودية تحتوي صفاً علوياً بالأحرف العربية والأرقام الهندية (مثال: 6734 س أ ق) وصفاً سفلياً بالحروف والأرقام الإنجليزية المطابقة لها (6734 QAS). اقرأ **كلا الصفين** وطابق كل حرف عربي مع الإنجليزي المقابل (أ=A، ب=B، ح=J، د=D، ر=R، س=S، ص=X، ط=T، ع=E، ق=G، ك=K، ل=L، م=Z، ن=N، هـ=H، و=U، ي=V) وكل رقم بدقة 100%؛ وإذا كانت الصورة غير واضحة فلا تخمن رقماً مقارباً بل اترك plateNumber فارغاً!
+   - **مطابقة اللوحة بين الصور والنص:** تأكد أن رقم اللوحة في صورة السيارة يطابق صورة الاستمارة والنص التوضيحي؛ وإن وُجد اختلاف أو خلط بين سيارتين اذكره بوضوح في plateMismatchDetails.
    - هل توجد **صورة استمارة السيارة**؟ إذا وجدت، اقرأ رقم اللوحة، نوع/موديل السيارة، واسم المالك/الشركة.
    - هل توجد **صورة عداد الكيلومترات الكلي**؟ إذا وجدت، اقرأ رقم الكيلومترات الرقمي/الميكانيكي بدقة (كعدد صحيح بدون فواصل).
    - هل توجد **صورة القطع أو المنتجات التي تم تغييرها**؟ إذا وجدت، صف القطع الظاهرة وركّز على مطابقتها مع النص المكتوب تحت الصور.
+   - **إذا وُجدت بصمة صوتية أو ملف PDF:** استمع للصوت أو اقرأ الـ PDF واستخرج منه رقم اللوحة والخدمة المطلوبة أو حالة المعاملة أو أي شكوى/مشكلة بنفس الدقة.
 2. قارن المعاملة الحالية مع:
    - جميع قواعد صاحب العمل المذكورة أعلاه.
    - **معيار تغيير الزيت والفلاتر (مهم جداً):**
-     * **تغيير الزيت المكينة وفلتر الزيت (السيفون):** كل **6,450 إلى 7,000 كم** بالعداد (وليس بعدد الأيام!).
-     * **فلاتر الهواء والديزل:** كل **19,500 إلى 20,000 كم** بالعداد.
+     * **زيت المكينة وفلتر الزيت (السيفون):** كل **6,450 إلى 7,000 كم** بالعداد (وليس بعدد الأيام!).
+     * **فلاتر الهواء والديزل وفلتر المكيف:** فلتر المكيف يتبع فلاتر الهواء والديزل كل **19,500 إلى 20,000 كم** بالعداد!
      * **زيت القير:** لا يُغيّر بالاستحقاق أبداً — يلزمه **تعميد / طلب** دائماً!
      * **تعميد المسؤول:** إذا أرسل **مسؤول الطلبات (dispatcher)** نصاً أو **صورة + نص** مثل ("غيار زيت" أو "غيار زيت وفلاتر") بدون عبارة إنجاز، فهو **تعميد رسمي صامت** بغض النظر عن ممشى الزيت.
      * بالنسبة للقطع غير الاستهلاكية (مثل البطارية أو الكفرات أو الفحمات): نبّه إذا تكرر تغيير نفس القطعة خلال مدة قصيرة غير معتادة.
      * تأكد من اكتمال الصور الثلاث (الاستمارة، العداد الكلي، القطع) ووضوحها وعدم وجود تناقض في تقارير التنفيذ.
 3. حدد الشركة/الفرع/القروب المعني: اعتمد اسم القروب (${chatName || 'غير محدد'}) أو الشركة الظاهرة في الاستمارة/النص، وطابقه مع قائمة الفروع إن ناسبت: ${JSON.stringify(branchList)}.
-4. إذا لاحظت أي خطأ، نقص صورة، قراءة شاذة، تناقض، أو شيء غريب يستحق تنبيه صاحب العمل في "الدردشة الخاصة"، فعّل \`hasObservationOrAnomaly: true\` واكتب رسالة تنبيه واضحة ومباشرة له بصيغة المساعد الشخصي (\`observationMessage\`).
-5. **القاعدة الذهبية — التمييز بين "طلب/إيميل شركة وارد" وبين "تقرير صيانة فني":**
+4. إذا لاحظت أي خطأ، نقص صورة، قراءة شاذة، اختلاف لوحة، أو شيء غريب يستحق تنبيه صاحب العمل، فعّل hasObservationOrAnomaly: true واكتب التنبيه في observationMessage.
+5. **القاعدة الذهبية للتمييز + السؤال عند الحيرة:**
    - **طلب / تعميد وارد (isWorkOrderEmail: true):**
      * أي رسالة نصية بدون صور (برقم طلب أو بيانات سائق/لوحة/صيانة) بدون عبارات إنجاز.
-     * **أو** أي رسالة من **مسؤول الطلبات (dispatcher)** (حتى لو معها صورة للوحة + نص مثل "غيار زيت" أو "غيار زيت وفلاتر") ما لم تكن سؤالاً ("هل تم؟"). هذه **تعميدات تُحفظ صامتة في الأرشيف**؛ **ممنوع** طلب الصور الثلاث عليها أو الرد عليها!
+     * **أو** ملف PDF تعميد وارد، **أو** أي رسالة من **مسؤول الطلبات (dispatcher)** (حتى لو معها صورة للوحة + نص مثل "غيار زيت" أو "غيار زيت وفلاتر") ما لم تكن سؤالاً ("هل تم؟"). هذه **تعميدات تُحفظ صامتة في الأرشيف**؛ **ممنوع** طلب الصور الثلاث عليها أو الرد عليها!
+   - **معاملة جاري العمل عليها (isInProgressWork: true):** إذا أرسل الفني صوراً ناقصة مع عبارة مثل ("جاري العمل"، "جالسين نشتغل فيها"، "تحت الصيانة")، اجعل isInProgressWork: true لننبّه المدير بمتابعتها دون قفلها.
    - **تقرير تنفيذ صيانة من الفني (isVehicleMaintenance: true):** رسالة تحتوي **صوراً** وعبارة إنجاز ("تم تبديل / تم تغيير / تم تركيب / تم الانتهاء / عداد ...") — هذه فقط التي يُطبق عليها فحص الصور الثلاث (الاستمارة + العداد الكلي + القطع) والنص!
-   - **استفسار قبل التنفيذ / طلب استحقاق أو تغيير (isPreWorkInquiry: true):** عندما يرسل العامل صورة استمارة/لوحة أو عداد أو أرقام لوحة ويسأل ("هل أغير له؟"، "يريد تغيير الزيت"، "يبغى يغير زيت"، "نغير له؟"، "نغير فلتر هواء/ديزل؟"، "نغير زيت قير؟"). لا تضع أي صور في missingItems، واذكر الخدمة بدقة في requestedService (مثل "زيت مكينة" أو "زيت قير" أو "فلتر هواء وديزل"، أو اتركها فارغة "" إذا لم يحدد الخدمة).
+   - **استفسار قبل التنفيذ / طلب استحقاق أو تغيير (isPreWorkInquiry: true):** عندما يرسل العامل صورة استمارة/لوحة أو عداد أو أرقام لوحة ويسأل ("هل أغير له؟"، "يريد تغيير الزيت"، "يبغى يغير زيت"، "نغير له؟"، "نغير فلتر هواء/ديزل/مكيف؟"، "نغير زيت قير؟"). لا تضع أي صور في missingItems، واذكر الخدمة بدقة في requestedService (مثل "زيت مكينة" أو "زيت قير" أو "فلتر مكيف"، أو اتركها فارغة "" إذا لم يحدد الخدمة).
    - **استفسار عن وجود طلب من الشركة (isOrderLookup: true):** رسالة من الفني أو مسؤول الورشة مثل ("هل لهذه المركبة طلب؟" أو "هل في طلب؟" أو "هل له طلب؟" مع صورة لوحة/استمارة أو رقم لوحة).
    - **ملاحظة أسلوب الرد المقترح (suggestedReply):** اجعل الرد دائماً **قصيراً جداً وبشرياً وطبيعياً** (سطر واحد مثل: "صوّر الاستمارة والعداد والقطع واكتب وش غيرت")، و**ممنوع ذكر رقم الهيكل (VIN)** في الرد أبداً!
    - **التحقق من إنجاز/تنفيذ طلب سابق (isCompletionCheck: true):** عندما يسأل مسؤول الطلبات أو المشرف هل تم إنجاز سيارة أو خدمة معينة مثل ("هل تم الطلب؟"، "هل تم؟"، "هل غيرتم الكفرات؟"، "هل غيرتم الزيت؟"، "خلصتم السيارة؟"، "وش صار على اللوحة ...؟"). اجعل isCompletionCheck: true وisOrderLookup: false واكتب الخدمة المقصودة بدقة في requestedService (مثلاً "كفرات" أو "زيت" أو "" إذا كان عاماً).
    - **مشكلة بين عميل والمركز أو شكوى/خلاف (isClientDisputeOrProblem: true):** إذا ذكر المرسل أي خلاف أو مشكلة مع عميل/سائق، رفض عميل، شكوى، خطأ صيانة، أو توقف عمل بسبب مشكلة؛ اجعل isClientDisputeOrProblem: true وhasObservationOrAnomaly: true وneedsAlert: true وobservationSeverity: "critical" واكتب السبب باختصار في problemSummary.
    - **إلغاء / إغلاق طلب سابق (isOrderCancellation: true):** إذا أرسل المسؤول أو المنسق أو الفرع ما يفيد إلغاء طلب سابق (مثل: "تم إلغاء الطلب"، "ملغي"، "الطلب ملغي"، "ألغي الطلب"، "كنسل الطلب"، "لا تشتغلوا فيه ملغي")؛ اجعل isOrderCancellation: true وisWorkOrderEmail: false وisOrder: false وisVehicleMaintenance: false وshouldAutoReplyOnWhatsApp: false.
+   - **قاعدة الحيرة وسؤال المدير (uncertaintyLevel: "uncertain"):** إذا كانت الرسالة أو الصورة أو الصوتية غامضة أو مشوشة جداً أو فيها مصطلح/تصرف جديد عليك لم تغطه القواعد بوضوح وتحتار كيف ترد؛ **لا تخمن في القروب!** اجعل uncertaintyLevel: "uncertain" وshouldAutoReplyOnWhatsApp: false واكتب في questionForManager سؤالاً قصيراً وواضحاً لصاحب العمل يستفسر عن التصرف الصحيح وما القاعدة المعتمدة مستقبلاً.
 6. **الرد التلقائي على المرسل أو المنشن في واتساب (shouldAutoReplyOnWhatsApp و mentionPhones):**
-   - **أولاً (isWorkOrderEmail: true):** اجعل shouldAutoReplyOnWhatsApp: false دائماً!
+   - **أولاً (isWorkOrderEmail: true أو uncertaintyLevel: "uncertain"):** اجعل shouldAutoReplyOnWhatsApp: false دائماً!
    - **ثانياً (isOrderLookup: true أو isPreWorkInquiry: true):** فعّل الرد والمنشن لمسؤول الطلبات (${dispatcherPhoneLabel}).
-   - **ثالثاً (isClientDisputeOrProblem: true):** أبلغ المدير فوراً في observationMessage و problemSummary (ولا ترسل رداً تلقائياً يثير مشكلة في القروب إلا إذا لزم التهدئة، اجعل shouldAutoReplyOnWhatsApp: false افتراضياً للمشاكل حتى يتدخل المدير).
-   - **رابعاً (تقرير فني فيه نقص صور/بيانات أو عدم وضوح اللوحة أو عداد رحلات):** فعّل shouldAutoReplyOnWhatsApp: true واكتب في suggestedReply طلب استكمال الناقص.
+   - **ثالثاً (isClientDisputeOrProblem: true):** أبلغ المدير فوراً في observationMessage و problemSummary (اجعل shouldAutoReplyOnWhatsApp: false للمشاكل حتى يتدخل المدير).
+   - **رابعاً (تقرير فني فيه نقص صور/بيانات أو اختلاف لوحة أو عدم وضوح اللوحة أو عداد رحلات):** فعّل shouldAutoReplyOnWhatsApp: true واكتب في suggestedReply طلب استكمال الناقص باختصار بشري.
 
 أرجع JSON فقط بهذا الشكل الدقيق بدون أي نص إضافي:
 {
   "isWorkOrderEmail": true أو false,
   "isVehicleMaintenance": true أو false,
+  "isInProgressWork": true أو false,
   "isOrder": true أو false,
   "isOrderLookup": true أو false,
   "isPreWorkInquiry": true أو false,
   "isCompletionCheck": true أو false,
   "isClientDisputeOrProblem": true أو false,
   "isOrderCancellation": true أو false,
-  "requestedService": "الخدمة المطلوبة أو المسئول عنها مثل: زيت أو كفرات أو بطارية أو فارغ",
+  "uncertaintyLevel": "clear" | "uncertain",
+  "questionForManager": "سؤال مختصر وواضح للمدير إذا كنت محتاراً في التصرف أو كانت الرسالة غامضة، وإلا فارغ",
+  "plateMismatchDetails": "تفاصيل اختلاف اللوحة بين الصورة والاستمارة والنص إن وُجد، وإلا فارغ",
+  "requestedService": "الخدمة المطلوبة أو المسئول عنها مثل: زيت أو فلتر مكيف أو كفرات أو فارغ",
   "problemSummary": "ملخص سبب المشكلة مع العميل أو المركز إن وجدت، وإلا فارغ",
   "intent": "صيانة سيارة" | "طلب جديد" | "استفسار عن طلب" | "متابعة طلب" | "متابعة فرع" | "شكوى" | "استفسار" | "محادثة عادية",
   "urgency": "عاجل" | "متوسط" | "عادي",
@@ -315,12 +329,12 @@ ${rulesBlock}${groupRulesBlock}
   const userPrompt = `بيانات الرسالة الواردة:
 - المحادثة: ${isGroup ? `قروب شركة (${chatName || phone})` : `محادثة (${chatName || senderName})`}
 - المرسل: ${senderName} (${phone || 'غير معروف'})
-- عدد الصور المرفقة مع هذه المعاملة: ${imageParts.length}
+- عدد الصور المرفقة: ${imageParts.length}${extraMediaParts.length > 0 ? ` | مرفقات صوت/PDF: ${extraMediaParts.length}` : ''}
 ${historyContext}
 ${recentVehiclesBlock}
-- النص المرفق: "${messageText || '(بدون نص — صور فقط)'}"`;
+- النص المرفق: "${messageText || '(بدون نص — مرفقات فقط)'}"`;
 
-  const userParts = [{ text: userPrompt }, ...imageParts];
+  const userParts = [{ text: userPrompt }, ...allMediaParts];
   const result = await callGeminiJson({ systemPrompt, userParts, apiKey, temperature: 0.15 });
 
   if (result.ok && result.data) {
@@ -388,44 +402,66 @@ ${recentVehiclesBlock}
       !isCancellationFlag &&
       !hasCompletedActionWords &&
       (Boolean(p.isWorkOrderEmail) || isDispatchOrOrderKeywords || Boolean(p.plateNumber));
+    const isInProgressFlag = Boolean(
+      p.isInProgressWork || /(جاري\s+العمل|جالسين\s+نشتغل|قيد\s+التنفيذ|تحت\s+الصيانه)/.test(normMsgText)
+    );
+    const uncertaintyLevel = p.uncertaintyLevel === 'uncertain' ? 'uncertain' : 'clear';
+    const questionForManager = String(p.questionForManager || '').trim();
+    const plateMismatchDetails = String(p.plateMismatchDetails || '').trim();
     const isEmailOrderPattern =
       !isCancellationFlag &&
+      !isInProgressFlag &&
       (isDispatcherOrderWithPhoto ||
-        (imageParts.length === 0 &&
+        (allMediaParts.length === 0 &&
           !isLookupFlag &&
           !isPreWorkInquiryFlag &&
           !isCompletionCheckFlag &&
           !isProblemFlag &&
           !hasCompletedActionWords &&
-          Boolean(p.isWorkOrderEmail || (isDispatchOrOrderKeywords && !p.odometerKm))));
+          Boolean(p.isWorkOrderEmail || (isDispatchOrOrderKeywords && !p.odometerKm))) ||
+        (extraMediaParts.some((m) => m.inlineData?.mimeType === 'application/pdf') &&
+          !hasCompletedActionWords &&
+          !isLookupFlag &&
+          !isPreWorkInquiryFlag));
 
     const suppressMissingChecks =
-      isEmailOrderPattern || isPreWorkInquiryFlag || isCompletionCheckFlag || isProblemFlag || isLookupFlag || isCancellationFlag;
+      isEmailOrderPattern ||
+      isPreWorkInquiryFlag ||
+      isCompletionCheckFlag ||
+      isProblemFlag ||
+      isLookupFlag ||
+      isCancellationFlag ||
+      isInProgressFlag ||
+      uncertaintyLevel === 'uncertain';
     const effectiveMissingItems = suppressMissingChecks ? [] : missingItems;
-    const effectiveHasObservation = isEmailOrderPattern || isCancellationFlag
-      ? false
-      : Boolean(hasObservation || isProblemFlag);
+    const effectiveHasObservation =
+      isEmailOrderPattern || isCancellationFlag
+        ? false
+        : Boolean(hasObservation || isProblemFlag || Boolean(plateMismatchDetails) || uncertaintyLevel === 'uncertain' || isInProgressFlag);
 
     return {
       isWorkOrderEmail: isEmailOrderPattern,
       isVehicleMaintenance:
         isEmailOrderPattern || isPreWorkInquiryFlag || isCompletionCheckFlag || isProblemFlag || isCancellationFlag
           ? false
-          : Boolean(p.isVehicleMaintenance || p.plateNumber || p.vinNumber || imageParts.length > 0),
+          : Boolean(p.isVehicleMaintenance || p.plateNumber || p.vinNumber || imageParts.length > 0 || extraMediaParts.length > 0),
+      isInProgressWork: isInProgressFlag,
       isOrder:
         !isLookupFlag &&
         !isPreWorkInquiryFlag &&
         !isCompletionCheckFlag &&
         !isProblemFlag &&
         !isCancellationFlag &&
+        !isInProgressFlag &&
         Boolean(isEmailOrderPattern || p.isOrder || p.isVehicleMaintenance || extractedOrders.length > 0),
       isOrderLookup: isLookupFlag && !isCompletionCheckFlag && !isPreWorkInquiryFlag && !isCancellationFlag,
       isPreWorkInquiry: isPreWorkInquiryFlag && !hasCompletedActionWords && !isCancellationFlag,
       isCompletionCheck: isCompletionCheckFlag && !isCancellationFlag,
       isClientDisputeOrProblem: isProblemFlag && !isCancellationFlag,
       isOrderCancellation: isCancellationFlag,
-      isCompletionCheck: isCompletionCheckFlag,
-      isClientDisputeOrProblem: isProblemFlag,
+      uncertaintyLevel,
+      questionForManager,
+      plateMismatchDetails,
       requestedService,
       problemSummary,
       intent: isEmailOrderPattern
@@ -461,12 +497,15 @@ ${recentVehiclesBlock}
       observationMessage: isEmailOrderPattern
         ? ''
         : (p.observationMessage || '').trim() ||
+          (plateMismatchDetails ? `⚠️ اختلاف في رقم اللوحة: ${plateMismatchDetails}` : '') ||
           (isProblemFlag && problemSummary ? `⚠️ مشكلة في ${p.branchName || chatName}: ${problemSummary}` : '') ||
           (effectiveMissingItems.length > 0
             ? `نقص في المرفقات: ${effectiveMissingItems.join('، ')}`
             : p.alertReason || ''),
       shouldAutoReplyOnWhatsApp:
-        isEmailOrderPattern || isProblemFlag ? false : Boolean(p.shouldAutoReplyOnWhatsApp),
+        isEmailOrderPattern || isProblemFlag || uncertaintyLevel === 'uncertain'
+          ? false
+          : Boolean(p.shouldAutoReplyOnWhatsApp || plateMismatchDetails),
       mentionPhones: isEmailOrderPattern
         ? []
         : Array.isArray(p.mentionPhones)
@@ -512,6 +551,7 @@ export async function chatWithGeminiMonitor({
   recentMessages = [],
   matchedHistory = null,
   chatHistory = [],
+  pendingClarifications = [],
   forWhatsAppManager = false,
   apiKey = ''
 }) {
@@ -574,6 +614,15 @@ export async function chatWithGeminiMonitor({
         .join('\n')
     : 'لا توجد رسائل واتساب واردة بعد.';
 
+  const clarificationsBlock = Array.isArray(pendingClarifications) && pendingClarifications.length > 0
+    ? `\nتساؤلات معلقة ينتظر فيها المساعد توجيه صاحب العمل (إذا أجاب عليها الآن، نفّذ الرد عبر whatsappActions و/أو احفظ القاعدة عبر rulesUpdates وأدرج id التساؤل في resolvedClarificationIds):\n${pendingClarifications
+        .map(
+          (c) =>
+            `- [clarificationId: ${c.id} | chatJid: ${c.chatJid} | msgId: ${c.msgId || ''}] القروب: ${c.chatName} | المرسل: ${c.senderName} | الرسالة: "${(c.originalText || '').slice(0, 120)}" | سؤالك المعلق: ${c.questionForManager}`
+        )
+        .join('\n')}`
+    : '';
+
   const conversationLines = Array.isArray(chatHistory) && chatHistory.length > 0
     ? chatHistory
         .slice(-10)
@@ -603,6 +652,7 @@ ${messagesSummary}
 أحدث سجل السيارات المصورة:
 ${vehiclesSummary}
 ${matchedBlock}
+${clarificationsBlock}
 
 أسلوب التنسيق المطلوب داخل حقل "reply":
 ${
@@ -630,7 +680,7 @@ ${
       "detail": "نص القاعدة الدقيق الذي ستلتزم به عند فحص الرسائل والصور"
     }
   ],
-  "whatsappActions": [
+    "whatsappActions": [
     {
       "chatJid": "معرف chatJid الدقيق من السجلات أعلاه",
       "messageId": "معرف msgId المستهدف للرد بالاقتباس على نفس الرسالة أو فارغ",
@@ -639,6 +689,7 @@ ${
       "text": "نص الرسالة المهذبة الجاهزة للإرسال عبر واتساب كما أمر صاحب العمل"
     }
   ],
+  "resolvedClarificationIds": ["معرف clarificationId الذي أجاب عليه صاحب العمل الآن إن وُجد"],
   "clearChat": false
 }
 ملاحظات:
@@ -665,6 +716,9 @@ ${
           : null,
       rulesUpdates: Array.isArray(result.data.rulesUpdates) ? result.data.rulesUpdates : [],
       whatsappActions: Array.isArray(result.data.whatsappActions) ? result.data.whatsappActions : [],
+      resolvedClarificationIds: Array.isArray(result.data.resolvedClarificationIds)
+        ? result.data.resolvedClarificationIds.filter(Boolean)
+        : [],
       clearChat: Boolean(result.data.clearChat),
       engine: result.model
     };
@@ -757,12 +811,19 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
   const svcMatch = norm.match(/(زيت|كفرات|كفر|بطاريه|بطارية|فحمات|بواجي|مكيف|فريون|فلتر)/);
   const requestedService = svcMatch ? svcMatch[1] : '';
 
+  const isInProgressWork =
+    !isCompletedReport && /(جاري\s+العمل|جالسين\s+نشتغل|قيد\s+التنفيذ|تحت\s+الصيانه)/.test(norm);
+  const uncertaintyLevel =
+    imageCount === 0 && !isMaintenance && !isOrderLookup && !isPreWorkInquiry && !isCompletionCheck && !isClientDisputeOrProblem && !isOrderCancellation && !isInProgressWork && messageText.trim().length > 15
+      ? 'uncertain'
+      : 'clear';
   const isWorkOrderEmail =
     !isOrderLookup &&
     !isPreWorkInquiry &&
     !isCompletionCheck &&
     !isClientDisputeOrProblem &&
     !isOrderCancellation &&
+    !isInProgressWork &&
     !isCompletedReport &&
     ((groupContext?.senderRole === 'dispatcher' && (isMaintenance || Boolean(plateNumber) || Boolean(vinNumber))) ||
       (imageCount === 0 &&
@@ -785,12 +846,16 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
   return {
     isWorkOrderEmail,
     isVehicleMaintenance: isWorkOrderEmail || isPreWorkInquiry || isCompletionCheck || isClientDisputeOrProblem || isOrderCancellation ? false : isMaintenance,
-    isOrder: (isWorkOrderEmail || isMaintenance) && !isOrderLookup && !isPreWorkInquiry && !isCompletionCheck && !isClientDisputeOrProblem && !isOrderCancellation,
+    isInProgressWork,
+    isOrder: (isWorkOrderEmail || isMaintenance) && !isOrderLookup && !isPreWorkInquiry && !isCompletionCheck && !isClientDisputeOrProblem && !isOrderCancellation && !isInProgressWork,
     isOrderLookup,
     isPreWorkInquiry,
     isCompletionCheck,
     isClientDisputeOrProblem,
     isOrderCancellation,
+    uncertaintyLevel,
+    questionForManager: uncertaintyLevel === 'uncertain' ? `رسالة غير واضحة في ${chatName || senderName}: "${messageText.slice(0, 80)}" — كيف أرد عليها؟` : '',
+    plateMismatchDetails: '',
     requestedService,
     problemSummary: isClientDisputeOrProblem ? messageText.slice(0, 160) : '',
     extractedOrders: [],

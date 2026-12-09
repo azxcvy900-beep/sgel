@@ -12,7 +12,9 @@ import {
   pushPrivateChatMessageToFirebase,
   clearPrivateChatFromFirebase,
   searchActiveRequestsInFirebase,
-  patchFirebaseNode
+  patchFirebaseNode,
+  getOpenClarificationsFromFirebase,
+  resolveClarificationsInFirebase
 } from '../../../lib/firebaseServer';
 
 export const dynamic = 'force-dynamic';
@@ -52,7 +54,8 @@ export async function POST(request) {
       recentAlerts,
       recentMessages,
       matchedHistory,
-      chatHistory
+      chatHistory,
+      pendingClarifications
     ] = await Promise.all([
       getRulesContextFromFirebase(),
       getRecentVehicleRecordsFromFirebase(30),
@@ -61,6 +64,7 @@ export async function POST(request) {
       getRecentMessagesFromFirebase(50),
       searchActiveRequestsInFirebase({ queryText: message, maxAgeDays: 65 }),
       getRecentPrivateChatFromFirebase(20),
+      getOpenClarificationsFromFirebase(8),
       pushPrivateChatMessageToFirebase(userRecord)
     ]);
 
@@ -73,6 +77,7 @@ export async function POST(request) {
       recentMessages,
       matchedHistory,
       chatHistory,
+      pendingClarifications,
       apiKey
     });
 
@@ -133,6 +138,10 @@ export async function POST(request) {
         companySummary: updatedSummary,
         items: updatedItems
       });
+    }
+
+    if (Array.isArray(aiRes.resolvedClarificationIds) && aiRes.resolvedClarificationIds.length > 0) {
+      await resolveClarificationsInFirebase(aiRes.resolvedClarificationIds);
     }
 
     // Execute any requested WhatsApp replies via active Baileys manager

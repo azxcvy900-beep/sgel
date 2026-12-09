@@ -34,7 +34,10 @@ import {
   getManagerSettingsFromFirebase,
   getGroupRolesConfigFromFirebase,
   getSchedulerStateFromFirebase,
-  patchSchedulerStateInFirebase
+  patchSchedulerStateInFirebase,
+  pushPendingClarificationToFirebase,
+  getOpenClarificationsFromFirebase,
+  resolveClarificationsInFirebase
 } from './src/lib/firebaseServer.js';
 
 const makeWASocket = baileysPkg.makeWASocket || baileysPkg.default;
@@ -165,6 +168,7 @@ function createWhatsAppManager() {
     incompleteCases: new Map(),
     pendingInquiries: new Map(),
     botSentIds: new Set(),
+    reconnectTimer: null,
     analysisQueue: Promise.resolve(),
 
     addLog(text) {
@@ -252,6 +256,10 @@ function createWhatsAppManager() {
     async connect() {
       if (this.status === 'connecting' || this.status === 'connected') {
         return this.getPublicState();
+      }
+      if (this.reconnectTimer) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
       }
 
       this.manualDisconnect = false;
@@ -395,12 +403,15 @@ function createWhatsAppManager() {
             } else {
               this.status = 'connecting';
               this.addLog('انقطع الاتصال مؤقتاً — جارٍ إعادة المحاولة...');
-              setTimeout(() => {
-                if (!this.manualDisconnect) {
-                  this.status = 'disconnected';
-                  this.connect();
-                }
-              }, 3500);
+              if (!this.reconnectTimer) {
+                this.reconnectTimer = setTimeout(() => {
+                  this.reconnectTimer = null;
+                  if (!this.manualDisconnect) {
+                    this.status = 'disconnected';
+                    this.connect();
+                  }
+                }, 4000);
+              }
             }
           }
         });
@@ -414,7 +425,10 @@ function createWhatsAppManager() {
 
             const text = extractTextFromMessage(msg);
             const hasImage = Boolean(msg?.message?.imageMessage);
-            if (!text && !hasImage) continue;
+            const hasAudio = Boolean(msg?.message?.audioMessage);
+            const docMsg = msg?.message?.documentMessage || msg?.message?.documentWithCaptionMessage?.message?.documentMessage;
+            const hasPdf = Boolean(docMsg && /pdf/i.test(`${docMsg.mimetype || ''} ${docMsg.fileName || ''}`));
+            if (!text && !hasImage && !hasAudio && !hasPdf) continue;
 
             const msgId = (msg.key?.id || `wa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`).replace(/[^a-zA-Z0-9_-]/g, '_');
             if (this.messages.some((m) => m.id === msgId)) continue;
@@ -452,17 +466,30 @@ function createWhatsAppManager() {
             }
 
             let imageData = null;
-            if (hasImage && typeof downloadMediaMessage === 'function') {
+            let mediaAttachment = null;
+            if ((hasImage || hasAudio || hasPdf) && typeof downloadMediaMessage === 'function') {
               try {
                 const buf = await downloadMediaMessage(msg, 'buffer', {});
-                if (buf && buf.length > 0) {
-                  imageData = {
-                    mimeType: msg.message.imageMessage.mimetype || 'image/jpeg',
-                    base64: Buffer.from(buf).toString('base64')
-                  };
+                if (buf && buf.length > 0 && buf.length <= 12 * 1024 * 1024) {
+                  if (hasImage) {
+                    imageData = {
+                      mimeType: msg.message.imageMessage.mimetype || 'image/jpeg',
+                      base64: Buffer.from(buf).toString('base64')
+                    };
+                  } else if (hasAudio) {
+                    mediaAttachment = {
+                      mimeType: msg.message.audioMessage.mimetype || 'audio/ogg',
+                      base64: Buffer.from(buf).toString('base64')
+                    };
+                  } else if (hasPdf) {
+                    mediaAttachment = {
+                      mimeType: 'application/pdf',
+                      base64: Buffer.from(buf).toString('base64')
+                    };
+                  }
                 }
               } catch (dlErr) {
-                this.addLog(`تعذر تنزيل صورة من ${chatName}: ${dlErr.message}`);
+                this.addLog(`تعذر تنزيل مرفق من ${chatName}: ${dlErr.message}`);
               }
             }
 
@@ -484,7 +511,7 @@ function createWhatsAppManager() {
               chatName,
               senderName,
               phone,
-              text: text || (hasImage ? '[صورة مرفقة]' : ''),
+              text: text || (hasAudio ? '[رسالة صوتية]' : hasPdf ? '[ملف PDF]' : hasImage ? '[صورة مرفقة]' : ''),
               photoCount: imageData ? 1 : 0,
               quotedStub,
               timestamp: ts,
@@ -538,7 +565,8 @@ function createWhatsAppManager() {
                         recentAlerts,
                         recentMessages,
                         matchedHistory,
-                        chatHistory
+                        chatHistory,
+                        pendingClarifications
                       ] = await Promise.all([
                         getRulesContextFromFirebase(),
                         getRecentVehicleRecordsFromFirebase(30),
@@ -546,7 +574,8 @@ function createWhatsAppManager() {
                         getRecentAlertsFromFirebase(20),
                         getRecentMessagesFromFirebase(50),
                         searchActiveRequestsInFirebase({ queryText: mgrText, maxAgeDays: 80 }),
-                        getRecentPrivateChatFromFirebase(14)
+                        getRecentPrivateChatFromFirebase(14),
+                        getOpenClarificationsFromFirebase(8)
                       ]);
 
                       const aiRes = await chatWithGeminiMonitor({
@@ -558,9 +587,14 @@ function createWhatsAppManager() {
                         recentMessages,
                         matchedHistory,
                         chatHistory,
+                        pendingClarifications,
                         forWhatsAppManager: true,
                         apiKey
                       });
+
+                      if (Array.isArray(aiRes.resolvedClarificationIds) && aiRes.resolvedClarificationIds.length > 0) {
+                        await resolveClarificationsInFirebase(aiRes.resolvedClarificationIds);
+                      }
 
                       // Apply rule updates if manager instructed any
                       if (aiRes.companySummaryUpdate || (Array.isArray(aiRes.rulesUpdates) && aiRes.rulesUpdates.length > 0)) {
@@ -690,6 +724,7 @@ function createWhatsAppManager() {
                   phone,
                   texts: seedIncomplete ? [...(seedIncomplete.texts || [])] : [],
                   images: seedIncomplete ? [...(seedIncomplete.images || [])] : [],
+                  mediaAttachments: [],
                   msgIds: [],
                   rawMsgs: [],
                   quotedStanzaIds: [],
@@ -703,6 +738,9 @@ function createWhatsAppManager() {
 
                 if (text) batch.texts.push(text);
                 if (imageData && batch.images.length < 6) batch.images.push(imageData);
+                if (mediaAttachment && (batch.mediaAttachments?.length || 0) < 3) {
+                  batch.mediaAttachments = [...(batch.mediaAttachments || []), mediaAttachment];
+                }
                 batch.msgIds.push(msgId);
                 batch.rawMsgs.push(msg);
                 if (quotedStanzaId && !batch.quotedStanzaIds.includes(quotedStanzaId)) {
@@ -805,6 +843,7 @@ function createWhatsAppManager() {
                     const analysis = await analyzeMessageWithGemini({
                       messageText: combinedText,
                       images: batch.images,
+                      mediaAttachments: batch.mediaAttachments || [],
                       senderName: batch.senderName,
                       phone: batch.phone,
                       chatName: batch.chatName,
@@ -1226,6 +1265,17 @@ function createWhatsAppManager() {
                       });
                     }
 
+                    // Plate mismatch guard between vehicle photo, istimara, and written text
+                    if (analysis.plateMismatchDetails && !analysis.isWorkOrderEmail && !analysis.isOrderCancellation) {
+                      analysis.shouldAutoReplyOnWhatsApp = true;
+                      analysis.hasObservationOrAnomaly = true;
+                      analysis.needsAlert = true;
+                      analysis.observationSeverity = 'critical';
+                      analysis.alertTitle = `اختلاف رقم اللوحة (${batch.chatName})`;
+                      analysis.observationMessage = `⚠️ ${analysis.plateMismatchDetails}`;
+                      analysis.suggestedReply = `⚠️ اللوحة المكتوبة تختلف عن الاستمارة/الصورة (${analysis.plateMismatchDetails}) — تأكد وعدّلها`;
+                    }
+
                     // Remember incomplete car transactions for 25 minutes so follow-up photos/text auto-merge
                     const stillIncomplete =
                       (batch.images.length > 0 || analysis.isVehicleMaintenance) &&
@@ -1234,6 +1284,7 @@ function createWhatsAppManager() {
                       !analysis.isCompletionCheck &&
                       !analysis.isClientDisputeOrProblem &&
                       !analysis.isOrderCancellation &&
+                      !analysis.isInProgressWork &&
                       ((analysis.missingItems && analysis.missingItems.length > 0) || !combinedText);
 
                     if (stillIncomplete) {
@@ -1256,6 +1307,7 @@ function createWhatsAppManager() {
                         !analysis.isCompletionCheck &&
                         !analysis.isClientDisputeOrProblem &&
                         !analysis.isOrderCancellation &&
+                        !analysis.isInProgressWork &&
                         (analysis.plateNumber || analysis.vinNumber) &&
                         (batch.images.length > 0 || analysis.isVehicleMaintenance)
                       ) {
@@ -1272,6 +1324,30 @@ function createWhatsAppManager() {
                           this.addLog(
                             `تم إغلاق ${closedOrderCount} طلب مفتوح تلقائياً للمركبة (${analysis.plateNumber || analysis.vinNumber})`
                           );
+                        }
+                      }
+
+                      // React with ✅ on completed, valid maintenance transactions (without noisy group messages)
+                      if (
+                        !analysis.isWorkOrderEmail &&
+                        !analysis.isOrderLookup &&
+                        !analysis.isPreWorkInquiry &&
+                        !analysis.isCompletionCheck &&
+                        !analysis.isClientDisputeOrProblem &&
+                        !analysis.isOrderCancellation &&
+                        !analysis.isInProgressWork &&
+                        !analysis.hasObservationOrAnomaly &&
+                        analysis.isVehicleMaintenance &&
+                        batch.images.length > 0 &&
+                        this.sock &&
+                        this.status === 'connected'
+                      ) {
+                        const reactTarget = batch.primaryRawMsg || batch.rawMsgs[batch.rawMsgs.length - 1];
+                        if (reactTarget?.key?.id) {
+                          this.sock
+                            .sendMessage(batch.chatJid, { react: { text: '✅', key: reactTarget.key } })
+                            .then(() => this.addLog(`تم التفاعل بـ ✅ على معاملة مكتملة (${batch.chatName})`))
+                            .catch(() => {});
                         }
                       }
                     }
@@ -1443,6 +1519,52 @@ function createWhatsAppManager() {
                           ].join('\n');
                           await this.sendMessage(mgrPhone, escalateText);
                           this.addLog(`تم إرسال تنبيه مشكلة فوري لواتساب المدير (${branchLbl})`);
+                        }
+                      } catch {}
+                    }
+
+                    // Manager Uncertainty Loop ("اسألني عندما تحتار"): escalate ambiguous cases directly to Manager WhatsApp
+                    const isHandledDeterministically =
+                      analysis.isWorkOrderEmail ||
+                      analysis.isOrderCancellation ||
+                      analysis.isOrderLookup ||
+                      analysis.isPreWorkInquiry ||
+                      analysis.isCompletionCheck ||
+                      analysis.isClientDisputeOrProblem ||
+                      analysis.isInProgressWork;
+                    if (
+                      analysis.uncertaintyLevel === 'uncertain' &&
+                      analysis.questionForManager &&
+                      !isHandledDeterministically &&
+                      this.sock &&
+                      this.status === 'connected'
+                    ) {
+                      try {
+                        const clarId = `clar_${now}_${Math.random().toString(36).slice(2, 5)}`;
+                        await pushPendingClarificationToFirebase({
+                          id: clarId,
+                          chatJid: batch.chatJid,
+                          chatName: batch.chatName,
+                          senderName: batch.senderName,
+                          msgId: primaryId,
+                          originalText: (combinedText || '[مرفقات]').slice(0, 200),
+                          questionForManager: analysis.questionForManager,
+                          resolved: false,
+                          createdAt: now
+                        });
+                        const fbSetUnc = await getManagerSettingsFromFirebase().catch(() => null);
+                        const mgrPhone = normalizePhoneDigits(fbSetUnc?.managerPhone || freshCfg.managerPhone || '');
+                        if (mgrPhone) {
+                          const askMgrText = [
+                            `🤔 *أحتاج توجيهك — حالة غير واضحة في (${batch.chatName})*`,
+                            `• *المرسل:* ${batch.senderName}`,
+                            `• *الرسالة:* "${(combinedText || '[صورة/صوت/ملف]').slice(0, 140)}"`,
+                            `• *سؤالي:* ${analysis.questionForManager}`,
+                            '',
+                            `💬 _رد عليّ هنا كيف أرد عليهم أو ما القاعدة المعتمدة مستقبلاً._`
+                          ].join('\n');
+                          await this.sendMessage(mgrPhone, askMgrText);
+                          this.addLog(`تم إرسال استفسار للمدير بسبب حيرة في رسالة (${batch.chatName})`);
                         }
                       } catch {}
                     }
