@@ -37,7 +37,9 @@ import {
   SlidersHorizontal,
   Check,
   Inbox,
-  Download
+  Download,
+  Store,
+  ExternalLink
 } from 'lucide-react';
 
 const ORDER_STATUSES = ['مفتوح', 'جديد', 'قيد المتابعة', 'يحتاج تدخل', 'مكتمل', 'ملغي'];
@@ -262,6 +264,9 @@ function FormattedChatContent({ text }) {
 }
 
 export default function WhatsAppMonitorDashboard() {
+  const [activeEmployee, setActiveEmployee] = useState('monitor'); // 'monitor' | 'negotiator'
+  const [negotiatorUrl, setNegotiatorUrl] = useState('http://localhost:3001');
+  const [negotiatorCustomUrl, setNegotiatorCustomUrl] = useState('');
   const [activeTab, setActiveTab] = useState('chat'); // 'chat' | 'vehicles' | 'operations' | 'branches' | 'setup'
   const [opsSubTab, setOpsSubTab] = useState('alerts'); // 'alerts' | 'orders' | 'messages'
   const [darkMode, setDarkMode] = useState(false);
@@ -1191,7 +1196,27 @@ export default function WhatsAppMonitorDashboard() {
   ];
 
   const selectTab = (id) => {
+    setActiveEmployee('monitor');
     setActiveTab(id);
+    setMobileNavOpen(false);
+  };
+
+  useEffect(() => {
+    try {
+      const host = window.location.hostname;
+      const local = host === 'localhost' || host === '127.0.0.1';
+      const savedRemote = window.localStorage.getItem('negotiator_portal_url') || '';
+      if (savedRemote) setNegotiatorCustomUrl(savedRemote);
+      if (local) {
+        setNegotiatorUrl(`${window.location.protocol}//${host}:3001`);
+      } else {
+        setNegotiatorUrl(savedRemote);
+      }
+    } catch {}
+  }, []);
+
+  const switchEmployee = (emp) => {
+    setActiveEmployee(emp);
     setMobileNavOpen(false);
   };
 
@@ -1212,6 +1237,13 @@ export default function WhatsAppMonitorDashboard() {
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => switchEmployee(activeEmployee === 'monitor' ? 'negotiator' : 'monitor')}
+            className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 border border-slate-200 dark:border-slate-700"
+          >
+            {activeEmployee === 'monitor' ? 'تبديل: مفاوض القطع' : 'تبديل: رقيب الصيانة'}
+          </button>
           <span
             className={`w-2.5 h-2.5 rounded-full ${
               waState.status === 'connected' ? 'bg-emerald-500' : 'bg-amber-400'
@@ -1266,43 +1298,94 @@ export default function WhatsAppMonitorDashboard() {
             </button>
           </div>
 
-          {/* Nav Links */}
-          <nav className="space-y-1">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => selectTab(item.id)}
-                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-[13px] transition ${
-                    isActive
-                      ? 'bg-emerald-50 text-emerald-700 font-bold dark:bg-emerald-500/15 dark:text-emerald-300'
-                      : 'text-slate-600 hover:bg-slate-100 font-medium dark:text-slate-300 dark:hover:bg-slate-800/70'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Icon className={`w-4 h-4 ${isActive ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}`} />
-                    <span>{item.label}</span>
-                  </span>
-                  {item.badge > 0 && (
-                    <span
-                      className={`px-2 py-0.5 text-[11px] rounded-full font-bold ${
-                        item.badgeTone === 'rose'
-                          ? 'bg-rose-500 text-white'
-                          : item.badgeTone === 'amber'
-                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
-                          : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                      }`}
-                    >
-                      {item.badge}
+          {/* Employee Switcher (Separate Systems in One Window) */}
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => switchEmployee('monitor')}
+              className={`py-2 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition ${
+                activeEmployee === 'monitor'
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-700/60'
+              }`}
+            >
+              <Car className="w-3.5 h-3.5" />
+              <span>رقيب الصيانة</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => switchEmployee('negotiator')}
+              className={`py-2 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition ${
+                activeEmployee === 'negotiator'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-700/60'
+              }`}
+            >
+              <Store className="w-3.5 h-3.5" />
+              <span>مفاوض القطع</span>
+            </button>
+          </div>
+
+          {activeEmployee === 'monitor' ? (
+            /* Nav Links */
+            <nav className="space-y-1">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const isActive = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => selectTab(item.id)}
+                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-[13px] transition ${
+                      isActive
+                        ? 'bg-emerald-50 text-emerald-700 font-bold dark:bg-emerald-500/15 dark:text-emerald-300'
+                        : 'text-slate-600 hover:bg-slate-100 font-medium dark:text-slate-300 dark:hover:bg-slate-800/70'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon className={`w-4 h-4 ${isActive ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}`} />
+                      <span>{item.label}</span>
                     </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
+                    {item.badge > 0 && (
+                      <span
+                        className={`px-2 py-0.5 text-[11px] rounded-full font-bold ${
+                          item.badgeTone === 'rose'
+                            ? 'bg-rose-500 text-white'
+                            : item.badgeTone === 'amber'
+                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                            : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          ) : (
+            <div className="space-y-3 rounded-xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/60 dark:bg-indigo-950/30 p-3 text-xs">
+              <div className="font-bold text-indigo-800 dark:text-indigo-200 flex items-center gap-1.5">
+                <Store className="w-4 h-4" />
+                <span>موظف تسعير ومفاوضة القطع</span>
+              </div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                يعمل في نظام مستقل كلياً عن قروبات الصيانة (منفذ 3001 وبيانات وجلسة واتساب منفصلة).
+              </p>
+              {negotiatorUrl && (
+                <a
+                  href={negotiatorUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 text-[11px] font-bold text-indigo-700 dark:text-indigo-300 hover:underline"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>فتح في نافذة مستقلة</span>
+                </a>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Bottom Status & Preferences */}
@@ -1390,6 +1473,49 @@ export default function WhatsAppMonitorDashboard() {
 
       {/* MAIN WORKSPACE */}
       <main className="flex-1 min-w-0 flex flex-col">
+        {activeEmployee === 'negotiator' ? (
+          negotiatorUrl ? (
+            <iframe
+              src={negotiatorUrl}
+              title="مفاوض القطع الذكي"
+              className="w-full h-[calc(100vh-3.5rem)] lg:h-screen border-0 bg-slate-50 dark:bg-slate-950"
+            />
+          ) : (
+            <div className="flex-1 flex items-center justify-center p-6">
+              <div className="max-w-md w-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-6 space-y-4 text-center shadow-sm">
+                <Store className="w-10 h-10 text-indigo-600 mx-auto" />
+                <h2 className="font-bold text-base">مفاوض القطع الذكي يعمل محلياً على جهازك</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  افتح البرنامج من سطح المكتب على جهازك للوصول المباشر على <code dir="ltr">http://localhost:3001</code>، أو ألصق رابط النشر السحابي لـ مفاوض القطع إن رفعته على Vercel:
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    dir="ltr"
+                    value={negotiatorCustomUrl}
+                    onChange={(e) => setNegotiatorCustomUrl(e.target.value)}
+                    placeholder="https://your-negotiator.vercel.app"
+                    className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = negotiatorCustomUrl.trim();
+                      if (!clean) return;
+                      try {
+                        window.localStorage.setItem('negotiator_portal_url', clean);
+                      } catch {}
+                      setNegotiatorUrl(clean);
+                    }}
+                    className="px-3 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold"
+                  >
+                    حفظ
+                  </button>
+                </div>
+              </div>
+            </div>
+          )
+        ) : (
+          <>
         {/* VIEW 1: FULL-HEIGHT PRIVATE GEMINI CHAT */}
         {activeTab === 'chat' && (
           <div className="flex-1 flex h-[calc(100vh-3.5rem)] lg:h-screen overflow-hidden relative">
@@ -2877,6 +3003,8 @@ export default function WhatsAppMonitorDashboard() {
               </div>
             </div>
           </div>
+        )}
+          </>
         )}
       </main>
     </div>
