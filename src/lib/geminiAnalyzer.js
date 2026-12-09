@@ -160,6 +160,52 @@ async function callGeminiJson({ systemPrompt, userParts, apiKey, temperature = 0
   }
 }
 
+export function buildMissingItemsReply({ photosDetected, messageText, imageCount, existingMissing = [], requireThreePhotos = true }) {
+  const missing = [];
+  const shortParts = [];
+  const existingStr = existingMissing.join(' | ');
+
+  if (requireThreePhotos && imageCount > 0) {
+    if (!photosDetected?.istimara) {
+      missing.push('صورة الاستمارة');
+      shortParts.push('صورة الاستمارة');
+    }
+    if (!photosDetected?.odometer) {
+      missing.push('صورة العداد الكلي');
+      shortParts.push('صورة العداد الكلي');
+    }
+    if (!photosDetected?.parts) {
+      missing.push('صورة القطع الجديدة');
+      shortParts.push('صورة القطع');
+    }
+  }
+  if (!String(messageText || '').trim()) {
+    missing.push('النص التوضيحي لما تم تغييره');
+    shortParts.push('توضيح ما تم تغييره');
+  }
+
+  for (const item of existingMissing) {
+    const clean = String(item || '').trim();
+    if (!clean) continue;
+    const isDupIstimara = !photosDetected?.istimara && /استمار/.test(clean);
+    const isDupOdo = !photosDetected?.odometer && /عداد/.test(clean);
+    const isDupParts = !photosDetected?.parts && /قطع/.test(clean);
+    const isDupText = !String(messageText || '').trim() && /نص/.test(clean);
+    if (!isDupIstimara && !isDupOdo && !isDupParts && !isDupText && !missing.includes(clean)) {
+      missing.push(clean);
+    }
+  }
+
+  const targetedReply =
+    shortParts.length > 0
+      ? `باقي ${shortParts.join(' و')} لإتمام المعاملة`
+      : missing.length > 0
+      ? `يرجى استكمال الناقص: ${missing.join('، ')}`
+      : '';
+
+  return { missing, shortParts, targetedReply, hasSpecificMissingPhoto: shortParts.length > 0 && !/كل/.test(existingStr) };
+}
+
 function formatRulesForPrompt(rulesContext) {
   const summary = rulesContext?.companySummary
     ? `وصف طبيعة عمل المستخدم:\n${rulesContext.companySummary}\n\n`
@@ -262,17 +308,17 @@ ${rulesBlock}${groupRulesBlock}
      * أي رسالة نصية بدون صور (برقم طلب أو بيانات سائق/لوحة/صيانة) بدون عبارات إنجاز.
      * **أو** ملف PDF تعميد وارد، **أو** أي رسالة من **مسؤول الطلبات (dispatcher)** (حتى لو معها صورة للوحة + نص مثل "غيار زيت" أو "غيار زيت وفلاتر") ما لم تكن سؤالاً ("هل تم؟"). هذه **تعميدات تُحفظ صامتة في الأرشيف**؛ **ممنوع** طلب الصور الثلاث عليها أو الرد عليها!
    - **تقرير كشف / تشييك / صور خلل وأعطال (isInspectionOrFaultReport: true):** عندما يحضر عميل للتشييك وتُرسل صور لخلل أو عطل بالسيارة (غالباً مع ظهور صورة اللوحة أو الاستمارة) مع حصر أو إنزال قائمة أعطال أو عبارة فحص/تشييك بدون تغيير قطع فعلياً (مثل: "تم الفحص"، "تشييك"، "أعطال"، "خلل"، "تهريب"، "ملاحظات"، "يحتاج تغيير/إصلاح"). مثل هذه العمليات **ممنوع أن يتحدث فيها النظام في القروب نهائياً** (shouldAutoReplyOnWhatsApp: false ولا يُطلب فيها استمارة ولا عداد ولا قطع!). وإذا اشتبهت هل هي تنفيذ صيانة أم مجرد فحص/خلل، فعّل uncertaintyLevel: "uncertain" واكتب سؤالاً للمدير على الخاص!
-   - **معاملة جاري العمل عليها (isInProgressWork: true):** إذا أرسل الفني صوراً ناقصة مع عبارة مثل ("جاري العمل"، "جالسين نشتغل فيها"، "تحت الصيانة")، اجعل isInProgressWork: true لننبّه المدير بمتابعتها دون قفلها.
-   - **تقرير تنفيذ صيانة من الفني (isVehicleMaintenance: true):** رسالة تحتوي **صوراً** وعبارة إنجاز وتنفيذ فعلي ("تم تبديل / تم تغيير / تم تركيب / تم إصلاح / تم الانتهاء / عداد ...") — هذه فقط التي يُطبق عليها فحص الصور الثلاث (الاستمارة + العداد الكلي + القطع) والنص!
+   - **معاملة معلّقة / جاري العمل عليها (isInProgressWork: true):** إذا أرسل الفني صوراً ناقصة مع عبارة مثل ("جاري العمل"، "جالسين نشتغل فيها"، "قيد التنفيذ"، "تحت الصيانة")، اجعل isInProgressWork: true وshouldAutoReplyOnWhatsApp: false وmissingItems: [] لننبّه المدير فقط بمتابعتها دون مطالبة بالصور الآن.
+   - **تقرير تنفيذ صيانة مكتمل من الفني (isVehicleMaintenance: true):** رسالة تحتوي **صوراً** وعبارة إنجاز وتنفيذ فعلي ("تم تبديل / تم تغيير / تم تركيب / تم إصلاح / تم الانتهاء / عداد ...") — هذه فقط التي يُطبق عليها فحص الصور الثلاث (الاستمارة + العداد الكلي + القطع) والنص! وإذا نقصت صورة واحدة (مثلاً: نسي صورة الاستمارة فقط بينما العداد والقطع موجودة)، اطلب في suggestedReply **العنصر الناقص فقط** باختصار (مثل: "باقي صورة الاستمارة لإتمام المعاملة")!
    - **استفسار قبل التنفيذ / طلب استحقاق أو تغيير (isPreWorkInquiry: true):** عندما يرسل العامل صورة استمارة/لوحة أو عداد أو أرقام لوحة ويسأل ("هل أغير له؟"، "يريد تغيير الزيت"، "يبغى يغير زيت"، "نغير له؟"، "نغير فلتر هواء/ديزل/مكيف؟"، "نغير زيت قير؟"). لا تضع أي صور في missingItems، واذكر الخدمة بدقة في requestedService (مثل "زيت مكينة" أو "زيت قير" أو "فلتر مكيف"، أو اتركها فارغة "" إذا لم يحدد الخدمة).
    - **استفسار عن وجود طلب من الشركة (isOrderLookup: true):** رسالة من الفني أو مسؤول الورشة مثل ("هل لهذه المركبة طلب؟" أو "هل في طلب؟" أو "هل له طلب؟" مع صورة لوحة/استمارة أو رقم لوحة).
    - **ملاحظة أسلوب الرد المقترح (suggestedReply):** اجعل الرد دائماً **قصيراً جداً وبشرياً وطبيعياً** (سطر واحد مثل: "صوّر الاستمارة والعداد والقطع واكتب وش غيرت")، و**ممنوع ذكر رقم الهيكل (VIN)** في الرد أبداً!
    - **التحقق من إنجاز/تنفيذ طلب سابق (isCompletionCheck: true):** عندما يسأل مسؤول الطلبات أو المشرف هل تم إنجاز سيارة أو خدمة معينة مثل ("هل تم الطلب؟"، "هل تم؟"، "هل غيرتم الكفرات؟"، "هل غيرتم الزيت؟"، "خلصتم السيارة؟"، "وش صار على اللوحة ...؟"). اجعل isCompletionCheck: true وisOrderLookup: false واكتب الخدمة المقصودة بدقة في requestedService (مثلاً "كفرات" أو "زيت" أو "" إذا كان عاماً).
-   - **مشكلة بين عميل والمركز أو شكوى/خلاف (isClientDisputeOrProblem: true):** إذا ذكر المرسل أي خلاف أو مشكلة مع عميل/سائق، رفض عميل، شكوى، خطأ صيانة، أو توقف عمل بسبب مشكلة؛ اجعل isClientDisputeOrProblem: true وhasObservationOrAnomaly: true وneedsAlert: true وobservationSeverity: "critical" واكتب السبب باختصار في problemSummary.
+   - **مشكلة حصلت وتوضيحها بالصور أو خلاف مع عميل (isClientDisputeOrProblem: true):** إذا ذكر الفني أو المسؤول أي مشكلة حصلت أثناء العمل ووضحها بالصور (مثل: قطعة غير مطابقة، كسر/مسمار مقطوم، رفض عميل/سائق، شكوى، خلاف، خطأ صيانة، أو توقف عمل بسبب مشكلة)؛ اجعل isClientDisputeOrProblem: true وmissingItems: [] وshouldAutoReplyOnWhatsApp: false (ممنوع طلب استمارة أو عداد!) وhasObservationOrAnomaly: true وneedsAlert: true وobservationSeverity: "critical" واكتب السبب باختصار في problemSummary.
    - **إلغاء / إغلاق طلب سابق (isOrderCancellation: true):** إذا أرسل المسؤول أو المنسق أو الفرع ما يفيد إلغاء طلب سابق (مثل: "تم إلغاء الطلب"، "ملغي"، "الطلب ملغي"، "ألغي الطلب"، "كنسل الطلب"، "لا تشتغلوا فيه ملغي")؛ اجعل isOrderCancellation: true وisWorkOrderEmail: false وisOrder: false وisVehicleMaintenance: false وshouldAutoReplyOnWhatsApp: false.
    - **قاعدة الحيرة وسؤال المدير (uncertaintyLevel: "uncertain"):** إذا كانت الرسالة أو الصورة أو الصوتية غامضة أو مشوشة جداً أو فيها مصطلح/تصرف جديد عليك لم تغطه القواعد بوضوح وتحتار كيف ترد؛ **لا تخمن في القروب!** اجعل uncertaintyLevel: "uncertain" وshouldAutoReplyOnWhatsApp: false واكتب في questionForManager سؤالاً قصيراً وواضحاً لصاحب العمل يستفسر عن التصرف الصحيح وما القاعدة المعتمدة مستقبلاً.
 6. **الرد التلقائي على المرسل أو المنشن في واتساب (shouldAutoReplyOnWhatsApp و mentionPhones):**
-   - **أولاً (isWorkOrderEmail: true أو isInspectionOrFaultReport: true أو uncertaintyLevel: "uncertain"):** اجعل shouldAutoReplyOnWhatsApp: false دائماً!
+   - **أولاً (isWorkOrderEmail: true أو isInspectionOrFaultReport: true أو isInProgressWork: true أو uncertaintyLevel: "uncertain"):** اجعل shouldAutoReplyOnWhatsApp: false دائماً!
    - **ثانياً (isOrderLookup: true أو isPreWorkInquiry: true):** فعّل الرد والمنشن لمسؤول الطلبات (${dispatcherPhoneLabel}).
    - **ثالثاً (isClientDisputeOrProblem: true):** أبلغ المدير فوراً في observationMessage و problemSummary (اجعل shouldAutoReplyOnWhatsApp: false للمشاكل حتى يتدخل المدير).
    - **رابعاً (تقرير فني فيه نقص صور/بيانات أو اختلاف لوحة أو عدم وضوح اللوحة أو عداد رحلات):** فعّل shouldAutoReplyOnWhatsApp: true واكتب في suggestedReply طلب استكمال الناقص باختصار بشري.
@@ -381,7 +427,6 @@ ${recentVehiclesBlock}
           )
       );
     const isCompletionCheckFlag = Boolean(p.isCompletionCheck);
-    const isProblemFlag = Boolean(p.isClientDisputeOrProblem);
     const isCancellationFlag = Boolean(
       p.isOrderCancellation ||
         /(تم\s*(?:ال)?الغاء|الغاء\s*الطلب|الغي\s*الطلب|الطلب\s*ملغي|طلب\s*ملغي|^\s*ملغي\s*$|كنسل\s*الطلب|تكنسل)/i.test(
@@ -396,6 +441,15 @@ ${recentVehiclesBlock}
       /(اللوحه|السائق|الجوال|الموقع|المدينه|الاسم|الصيانه|الخدمه المطلوبه|طلب صيانه|تعميد|بخصوص تغيير|مشت\s*[\d٠-٩]+|غيار\s*زيت|تغيير|تبديل|بطاريه|كفرات|زيت|فلتر|فحمات|بواجي)/.test(
         normMsgText
       );
+    const isDispatchOrderPattern =
+      /\d{4,7}\s*-{2,}/.test(messageText) || (allMediaParts.length === 0 && isDispatchOrOrderKeywords);
+    const hasProblemKeywords =
+      /(حصلت\s*مشكله|توضيح\s*(?:ال)?مشكله|مشكله\s*(?:في|مع|بالسيار|بالقطع|اثناء)|شكوى|خلاف|زعلان|يرفض|رفض\s*(?:الاستلام|التغيير|العمل)|غير\s*مطابق|القطعه\s*غلط|مكسور|مقطوم|تالف|متوقف\s*بسبب)/.test(
+        normMsgText
+      );
+    const isProblemFlag =
+      !isCancellationFlag &&
+      Boolean(p.isClientDisputeOrProblem || (!isDispatchOrderPattern && hasProblemKeywords));
     const isDispatcherOrderWithPhoto =
       groupContext?.senderRole === 'dispatcher' &&
       !isLookupFlag &&
@@ -452,24 +506,54 @@ ${recentVehiclesBlock}
       isCancellationFlag ||
       isInProgressFlag ||
       uncertaintyLevel === 'uncertain';
-    const effectiveMissingItems = suppressMissingChecks ? [] : missingItems;
+    const isVehicleMaintenanceResult =
+      isEmailOrderPattern ||
+      isInspectionOrFaultReportFlag ||
+      isPreWorkInquiryFlag ||
+      isCompletionCheckFlag ||
+      isProblemFlag ||
+      isCancellationFlag ||
+      isInProgressFlag
+        ? false
+        : Boolean(p.isVehicleMaintenance || p.plateNumber || p.vinNumber || imageParts.length > 0 || extraMediaParts.length > 0);
+    const requireThreePhotos = groupContext ? groupContext.requireThreePhotos !== false : true;
+    const auditMissing =
+      !suppressMissingChecks && isVehicleMaintenanceResult && (imageParts.length > 0 || requireThreePhotos)
+        ? buildMissingItemsReply({
+            photosDetected,
+            messageText,
+            imageCount: imageParts.length,
+            existingMissing: missingItems,
+            requireThreePhotos
+          })
+        : { missing: [], shortParts: [], targetedReply: '', hasSpecificMissingPhoto: false };
+    const effectiveMissingItems = suppressMissingChecks ? [] : auditMissing.missing;
     const effectiveHasObservation =
       isEmailOrderPattern || isCancellationFlag
         ? false
-        : Boolean(hasObservation || isProblemFlag || Boolean(plateMismatchDetails) || uncertaintyLevel === 'uncertain' || isInProgressFlag);
+        : Boolean(
+            hasObservation ||
+              effectiveMissingItems.length > 0 ||
+              isProblemFlag ||
+              Boolean(plateMismatchDetails) ||
+              uncertaintyLevel === 'uncertain' ||
+              isInProgressFlag
+          );
+    const forceMissingAutoReply =
+      !suppressMissingChecks &&
+      isVehicleMaintenanceResult &&
+      effectiveMissingItems.length > 0 &&
+      imageParts.length > 0;
+    const rawSuggestedReply = String(p.suggestedReply || '').trim();
+    const shouldOverrideGenericReply =
+      forceMissingAutoReply &&
+      auditMissing.targetedReply &&
+      (!rawSuggestedReply || /الصور\s*(?:الأساسية\s*)?الثلاث/.test(rawSuggestedReply));
 
     return {
       isWorkOrderEmail: isEmailOrderPattern,
       isInspectionOrFaultReport: isInspectionOrFaultReportFlag,
-      isVehicleMaintenance:
-        isEmailOrderPattern ||
-        isInspectionOrFaultReportFlag ||
-        isPreWorkInquiryFlag ||
-        isCompletionCheckFlag ||
-        isProblemFlag ||
-        isCancellationFlag
-          ? false
-          : Boolean(p.isVehicleMaintenance || p.plateNumber || p.vinNumber || imageParts.length > 0 || extraMediaParts.length > 0),
+      isVehicleMaintenance: isVehicleMaintenanceResult,
       isInProgressWork: isInProgressFlag,
       isOrder:
         !isLookupFlag &&
@@ -531,9 +615,14 @@ ${recentVehiclesBlock}
             ? `نقص في المرفقات: ${effectiveMissingItems.join('، ')}`
             : p.alertReason || ''),
       shouldAutoReplyOnWhatsApp:
-        isEmailOrderPattern || isInspectionOrFaultReportFlag || isProblemFlag || uncertaintyLevel === 'uncertain'
+        isEmailOrderPattern ||
+        isInspectionOrFaultReportFlag ||
+        isProblemFlag ||
+        isInProgressFlag ||
+        isCancellationFlag ||
+        uncertaintyLevel === 'uncertain'
           ? false
-          : Boolean(p.shouldAutoReplyOnWhatsApp || plateMismatchDetails),
+          : Boolean(p.shouldAutoReplyOnWhatsApp || forceMissingAutoReply || plateMismatchDetails),
       mentionPhones: isEmailOrderPattern
         ? []
         : Array.isArray(p.mentionPhones)
@@ -549,10 +638,13 @@ ${recentVehiclesBlock}
           .join(' • ') ||
         (messageText || 'صور صيانة سيارة').slice(0, 120),
       suggestedReply:
-        p.suggestedReply ||
-        (missingItems.length > 0
-          ? `يرجى استكمال النواقص التالية للسيارة: ${missingItems.join('، ')}`
-          : 'تم استلام وتوثيق بيانات وصور السيارة بنجاح.'),
+        shouldOverrideGenericReply
+          ? auditMissing.targetedReply
+          : rawSuggestedReply ||
+            auditMissing.targetedReply ||
+            (effectiveMissingItems.length > 0
+              ? `يرجى استكمال النواقص التالية للسيارة: ${effectiveMissingItems.join('، ')}`
+              : 'تم استلام وتوثيق بيانات وصور السيارة بنجاح.'),
       engine: result.model
     };
   }
@@ -812,7 +904,7 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
   const isMaintenance = imageCount > 0 || maintenanceKeywords.some((k) => norm.includes(normalizeArabic(k)));
   const isUrgent = urgentKeywords.some((k) => norm.includes(normalizeArabic(k)));
   const isClientDisputeOrProblem =
-    /(مشكله|شكوى|خلاف|زعلان|يرفض|رفض\s+الاستلام|عطل\s+بعد|مشاكل\s+مع\s+العميل)/.test(norm);
+    /(حصلت\s*مشكله|توضيح\s*(?:ال)?مشكله|مشكله\s*(?:في|مع|بالسيار|بالقطع|اثناء)|مشكله|شكوى|خلاف|زعلان|يرفض|رفض\s*(?:الاستلام|التغيير|العمل)|غير\s*مطابق|القطعه\s*غلط|مكسور|مقطوم|تالف|عطل\s+بعد|مشاكل\s+مع\s+العميل)/.test(norm);
   const isOrderCancellation =
     /(تم\s*(?:ال)?الغاء|الغاء\s*الطلب|الغي\s*الطلب|الطلب\s*ملغي|طلب\s*ملغي|^\s*ملغي\s*$|كنسل\s*الطلب|تكنسل)/.test(norm);
   const vinMatch = String(messageText || '').toUpperCase().match(/[A-HJ-NPR-Z0-9]{10,17}/);
@@ -869,7 +961,7 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
           isMaintenance)));
 
   const missingItems = [];
-  if (!isWorkOrderEmail && !isInspectionOrFaultReport && !isPreWorkInquiry && !isCompletionCheck && !isClientDisputeOrProblem && !isOrderLookup && !isOrderCancellation) {
+  if (!isWorkOrderEmail && !isInspectionOrFaultReport && !isInProgressWork && !isPreWorkInquiry && !isCompletionCheck && !isClientDisputeOrProblem && !isOrderLookup && !isOrderCancellation) {
     if (imageCount > 0 && imageCount < 3) {
       missingItems.push(`عدد الصور المرفقة (${imageCount}) أقل من 3 صور (الاستمارة + العداد + القطع)`);
     }
@@ -878,11 +970,12 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
     }
   }
 
-  const hasObservation = !isWorkOrderEmail && !isOrderCancellation && (isUrgent || isClientDisputeOrProblem || missingItems.length > 0 || isOrderLookup);
+  const isMaintenanceResult = isWorkOrderEmail || isInspectionOrFaultReport || isInProgressWork || isPreWorkInquiry || isCompletionCheck || isClientDisputeOrProblem || isOrderCancellation ? false : isMaintenance;
+  const hasObservation = !isWorkOrderEmail && !isOrderCancellation && (isUrgent || isClientDisputeOrProblem || isInProgressWork || missingItems.length > 0 || isOrderLookup);
   return {
     isWorkOrderEmail,
     isInspectionOrFaultReport,
-    isVehicleMaintenance: isWorkOrderEmail || isInspectionOrFaultReport || isPreWorkInquiry || isCompletionCheck || isClientDisputeOrProblem || isOrderCancellation ? false : isMaintenance,
+    isVehicleMaintenance: isMaintenanceResult,
     isInProgressWork,
     isOrder: (isWorkOrderEmail || isMaintenance) && !isInspectionOrFaultReport && !isOrderLookup && !isPreWorkInquiry && !isCompletionCheck && !isClientDisputeOrProblem && !isOrderCancellation && !isInProgressWork,
     isOrderLookup,
@@ -930,7 +1023,7 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
       : hasObservation
       ? `ملاحظة مبدئية في ${matchedBranch} (${senderName}): ${missingItems.join('، ') || 'تحتاج مراجعة'}`
       : '',
-    shouldAutoReplyOnWhatsApp: isOrderLookup,
+    shouldAutoReplyOnWhatsApp: isOrderLookup || (isMaintenanceResult && imageCount > 0 && missingItems.length > 0),
     mentionPhones: isOrderLookup ? ['0539893200'] : [],
     needsAlert: hasObservation,
     alertTitle: hasObservation ? `ملاحظة من ${chatName || senderName}` : '',

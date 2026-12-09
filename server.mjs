@@ -1181,6 +1181,7 @@ function createWhatsAppManager() {
                     if (
                       !analysis.isWorkOrderEmail &&
                       !analysis.isInspectionOrFaultReport &&
+                      !analysis.isInProgressWork &&
                       !analysis.isOrderLookup &&
                       !analysis.isPreWorkInquiry &&
                       !analysis.isCompletionCheck &&
@@ -1235,6 +1236,7 @@ function createWhatsAppManager() {
                     if (
                       !analysis.isWorkOrderEmail &&
                       !analysis.isInspectionOrFaultReport &&
+                      !analysis.isInProgressWork &&
                       !analysis.isOrderLookup &&
                       !analysis.isPreWorkInquiry &&
                       !analysis.isCompletionCheck &&
@@ -1369,6 +1371,8 @@ function createWhatsAppManager() {
                     let autoReplySentText = '';
                     if (
                       !analysis.isInspectionOrFaultReport &&
+                      !analysis.isInProgressWork &&
+                      !analysis.isClientDisputeOrProblem &&
                       analysis.shouldAutoReplyOnWhatsApp &&
                       analysis.suggestedReply &&
                       this.sock &&
