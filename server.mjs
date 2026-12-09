@@ -1180,6 +1180,7 @@ function createWhatsAppManager() {
                     // Deterministic vehicle history audit (oil >= 6,500 km normal, < 6,500 km alert, odometer regression, non-oil repeats)
                     if (
                       !analysis.isWorkOrderEmail &&
+                      !analysis.isInspectionOrFaultReport &&
                       !analysis.isOrderLookup &&
                       !analysis.isPreWorkInquiry &&
                       !analysis.isCompletionCheck &&
@@ -1233,6 +1234,7 @@ function createWhatsAppManager() {
 
                     if (
                       !analysis.isWorkOrderEmail &&
+                      !analysis.isInspectionOrFaultReport &&
                       !analysis.isOrderLookup &&
                       !analysis.isPreWorkInquiry &&
                       !analysis.isCompletionCheck &&
@@ -1267,18 +1269,27 @@ function createWhatsAppManager() {
 
                     // Plate mismatch guard between vehicle photo, istimara, and written text
                     if (analysis.plateMismatchDetails && !analysis.isWorkOrderEmail && !analysis.isOrderCancellation) {
-                      analysis.shouldAutoReplyOnWhatsApp = true;
                       analysis.hasObservationOrAnomaly = true;
                       analysis.needsAlert = true;
                       analysis.observationSeverity = 'critical';
                       analysis.alertTitle = `اختلاف رقم اللوحة (${batch.chatName})`;
                       analysis.observationMessage = `⚠️ ${analysis.plateMismatchDetails}`;
-                      analysis.suggestedReply = `⚠️ اللوحة المكتوبة تختلف عن الاستمارة/الصورة (${analysis.plateMismatchDetails}) — تأكد وعدّلها`;
+                      if (analysis.isInspectionOrFaultReport) {
+                        analysis.shouldAutoReplyOnWhatsApp = false;
+                        analysis.uncertaintyLevel = 'uncertain';
+                        analysis.questionForManager =
+                          analysis.questionForManager ||
+                          `تقرير تشييك/أعطال فيه اختلاف باللوحة (${analysis.plateMismatchDetails}) — هل أنبههم في القروب أم أكتفي بتسجيله؟`;
+                      } else {
+                        analysis.shouldAutoReplyOnWhatsApp = true;
+                        analysis.suggestedReply = `⚠️ اللوحة المكتوبة تختلف عن الاستمارة/الصورة (${analysis.plateMismatchDetails}) — تأكد وعدّلها`;
+                      }
                     }
 
                     // Remember incomplete car transactions for 25 minutes so follow-up photos/text auto-merge
                     const stillIncomplete =
                       (batch.images.length > 0 || analysis.isVehicleMaintenance) &&
+                      !analysis.isInspectionOrFaultReport &&
                       !analysis.isOrderLookup &&
                       !analysis.isPreWorkInquiry &&
                       !analysis.isCompletionCheck &&
@@ -1302,6 +1313,7 @@ function createWhatsAppManager() {
                       // Auto-close matching open work orders once completed maintenance photos & text are submitted
                       if (
                         !analysis.isWorkOrderEmail &&
+                        !analysis.isInspectionOrFaultReport &&
                         !analysis.isOrderLookup &&
                         !analysis.isPreWorkInquiry &&
                         !analysis.isCompletionCheck &&
@@ -1330,6 +1342,7 @@ function createWhatsAppManager() {
                       // React with ✅ on completed, valid maintenance transactions (without noisy group messages)
                       if (
                         !analysis.isWorkOrderEmail &&
+                        !analysis.isInspectionOrFaultReport &&
                         !analysis.isOrderLookup &&
                         !analysis.isPreWorkInquiry &&
                         !analysis.isCompletionCheck &&
@@ -1355,6 +1368,7 @@ function createWhatsAppManager() {
                     let autoRepliedOnWhatsApp = false;
                     let autoReplySentText = '';
                     if (
+                      !analysis.isInspectionOrFaultReport &&
                       analysis.shouldAutoReplyOnWhatsApp &&
                       analysis.suggestedReply &&
                       this.sock &&

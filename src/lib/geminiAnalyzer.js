@@ -261,8 +261,9 @@ ${rulesBlock}${groupRulesBlock}
    - **طلب / تعميد وارد (isWorkOrderEmail: true):**
      * أي رسالة نصية بدون صور (برقم طلب أو بيانات سائق/لوحة/صيانة) بدون عبارات إنجاز.
      * **أو** ملف PDF تعميد وارد، **أو** أي رسالة من **مسؤول الطلبات (dispatcher)** (حتى لو معها صورة للوحة + نص مثل "غيار زيت" أو "غيار زيت وفلاتر") ما لم تكن سؤالاً ("هل تم؟"). هذه **تعميدات تُحفظ صامتة في الأرشيف**؛ **ممنوع** طلب الصور الثلاث عليها أو الرد عليها!
+   - **تقرير كشف / تشييك / صور خلل وأعطال (isInspectionOrFaultReport: true):** عندما يحضر عميل للتشييك وتُرسل صور لخلل أو عطل بالسيارة (غالباً مع ظهور صورة اللوحة أو الاستمارة) مع حصر أو إنزال قائمة أعطال أو عبارة فحص/تشييك بدون تغيير قطع فعلياً (مثل: "تم الفحص"، "تشييك"، "أعطال"، "خلل"، "تهريب"، "ملاحظات"، "يحتاج تغيير/إصلاح"). مثل هذه العمليات **ممنوع أن يتحدث فيها النظام في القروب نهائياً** (shouldAutoReplyOnWhatsApp: false ولا يُطلب فيها استمارة ولا عداد ولا قطع!). وإذا اشتبهت هل هي تنفيذ صيانة أم مجرد فحص/خلل، فعّل uncertaintyLevel: "uncertain" واكتب سؤالاً للمدير على الخاص!
    - **معاملة جاري العمل عليها (isInProgressWork: true):** إذا أرسل الفني صوراً ناقصة مع عبارة مثل ("جاري العمل"، "جالسين نشتغل فيها"، "تحت الصيانة")، اجعل isInProgressWork: true لننبّه المدير بمتابعتها دون قفلها.
-   - **تقرير تنفيذ صيانة من الفني (isVehicleMaintenance: true):** رسالة تحتوي **صوراً** وعبارة إنجاز ("تم تبديل / تم تغيير / تم تركيب / تم الانتهاء / عداد ...") — هذه فقط التي يُطبق عليها فحص الصور الثلاث (الاستمارة + العداد الكلي + القطع) والنص!
+   - **تقرير تنفيذ صيانة من الفني (isVehicleMaintenance: true):** رسالة تحتوي **صوراً** وعبارة إنجاز وتنفيذ فعلي ("تم تبديل / تم تغيير / تم تركيب / تم إصلاح / تم الانتهاء / عداد ...") — هذه فقط التي يُطبق عليها فحص الصور الثلاث (الاستمارة + العداد الكلي + القطع) والنص!
    - **استفسار قبل التنفيذ / طلب استحقاق أو تغيير (isPreWorkInquiry: true):** عندما يرسل العامل صورة استمارة/لوحة أو عداد أو أرقام لوحة ويسأل ("هل أغير له؟"، "يريد تغيير الزيت"، "يبغى يغير زيت"، "نغير له؟"، "نغير فلتر هواء/ديزل/مكيف؟"، "نغير زيت قير؟"). لا تضع أي صور في missingItems، واذكر الخدمة بدقة في requestedService (مثل "زيت مكينة" أو "زيت قير" أو "فلتر مكيف"، أو اتركها فارغة "" إذا لم يحدد الخدمة).
    - **استفسار عن وجود طلب من الشركة (isOrderLookup: true):** رسالة من الفني أو مسؤول الورشة مثل ("هل لهذه المركبة طلب؟" أو "هل في طلب؟" أو "هل له طلب؟" مع صورة لوحة/استمارة أو رقم لوحة).
    - **ملاحظة أسلوب الرد المقترح (suggestedReply):** اجعل الرد دائماً **قصيراً جداً وبشرياً وطبيعياً** (سطر واحد مثل: "صوّر الاستمارة والعداد والقطع واكتب وش غيرت")، و**ممنوع ذكر رقم الهيكل (VIN)** في الرد أبداً!
@@ -271,7 +272,7 @@ ${rulesBlock}${groupRulesBlock}
    - **إلغاء / إغلاق طلب سابق (isOrderCancellation: true):** إذا أرسل المسؤول أو المنسق أو الفرع ما يفيد إلغاء طلب سابق (مثل: "تم إلغاء الطلب"، "ملغي"، "الطلب ملغي"، "ألغي الطلب"، "كنسل الطلب"، "لا تشتغلوا فيه ملغي")؛ اجعل isOrderCancellation: true وisWorkOrderEmail: false وisOrder: false وisVehicleMaintenance: false وshouldAutoReplyOnWhatsApp: false.
    - **قاعدة الحيرة وسؤال المدير (uncertaintyLevel: "uncertain"):** إذا كانت الرسالة أو الصورة أو الصوتية غامضة أو مشوشة جداً أو فيها مصطلح/تصرف جديد عليك لم تغطه القواعد بوضوح وتحتار كيف ترد؛ **لا تخمن في القروب!** اجعل uncertaintyLevel: "uncertain" وshouldAutoReplyOnWhatsApp: false واكتب في questionForManager سؤالاً قصيراً وواضحاً لصاحب العمل يستفسر عن التصرف الصحيح وما القاعدة المعتمدة مستقبلاً.
 6. **الرد التلقائي على المرسل أو المنشن في واتساب (shouldAutoReplyOnWhatsApp و mentionPhones):**
-   - **أولاً (isWorkOrderEmail: true أو uncertaintyLevel: "uncertain"):** اجعل shouldAutoReplyOnWhatsApp: false دائماً!
+   - **أولاً (isWorkOrderEmail: true أو isInspectionOrFaultReport: true أو uncertaintyLevel: "uncertain"):** اجعل shouldAutoReplyOnWhatsApp: false دائماً!
    - **ثانياً (isOrderLookup: true أو isPreWorkInquiry: true):** فعّل الرد والمنشن لمسؤول الطلبات (${dispatcherPhoneLabel}).
    - **ثالثاً (isClientDisputeOrProblem: true):** أبلغ المدير فوراً في observationMessage و problemSummary (اجعل shouldAutoReplyOnWhatsApp: false للمشاكل حتى يتدخل المدير).
    - **رابعاً (تقرير فني فيه نقص صور/بيانات أو اختلاف لوحة أو عدم وضوح اللوحة أو عداد رحلات):** فعّل shouldAutoReplyOnWhatsApp: true واكتب في suggestedReply طلب استكمال الناقص باختصار بشري.
@@ -280,6 +281,7 @@ ${rulesBlock}${groupRulesBlock}
 {
   "isWorkOrderEmail": true أو false,
   "isVehicleMaintenance": true أو false,
+  "isInspectionOrFaultReport": true أو false,
   "isInProgressWork": true أو false,
   "isOrder": true أو false,
   "isOrderLookup": true أو false,
@@ -367,7 +369,7 @@ ${recentVehiclesBlock}
     const isLookupFlag = Boolean(p.isOrderLookup);
     const normMsgText = normalizeArabic(messageText);
     const hasCompletedActionWords =
-      /(تم\s+(تغيير|تبديل|تركيب|اصلاح|فحص|الانتهاء|عمل|انجاز)|تمت\s+(الصيانه|صيانه|الخدمه)|انتهينا|خلصنا|غيرنا|بدلنا|ركبنا|مكتمل|جاهز)/.test(
+      /(تم\s+(تغيير|تبديل|تركيب|اصلاح|الانتهاء|عمل|انجاز)|تمت\s+(الصيانه|صيانه|الخدمه)|انتهينا|خلصنا|غيرنا|بدلنا|ركبنا|مكتمل|جاهز)/.test(
         normMsgText
       );
     const isPreWorkInquiryFlag =
@@ -424,8 +426,25 @@ ${recentVehiclesBlock}
           !isLookupFlag &&
           !isPreWorkInquiryFlag));
 
+    const hasInspectionOrFaultWords =
+      /(تشييك|تشيك|تشخيص|فحص\s*(?:السيار|عام|شامل|مبدئي|اعطال|أعطال|الاعطال)|تم\s+فحص|حصر\s*(?:اعطال|الاعطال)|انزال\s*(?:اعطال|الاعطال)|تنزيل\s*(?:اعطال|الاعطال)|اعطال|أعطال|صور\s*للخلل|صوره\s*للخلل|خلل|تهريب|ملاحظات\s*الفحص|تحتاج\s*(?:اصلاح|تغيير)|يحتاج\s*(?:اصلاح|تغيير)|تقرير\s*فحص)/.test(
+        normMsgText
+      );
+    const isInspectionOrFaultReportFlag =
+      !isEmailOrderPattern &&
+      !isCancellationFlag &&
+      !isLookupFlag &&
+      !isPreWorkInquiryFlag &&
+      !isCompletionCheckFlag &&
+      !hasCompletedActionWords &&
+      Boolean(
+        p.isInspectionOrFaultReport ||
+          (allMediaParts.length > 0 && hasInspectionOrFaultWords && !isProblemFlag)
+      );
+
     const suppressMissingChecks =
       isEmailOrderPattern ||
+      isInspectionOrFaultReportFlag ||
       isPreWorkInquiryFlag ||
       isCompletionCheckFlag ||
       isProblemFlag ||
@@ -441,13 +460,20 @@ ${recentVehiclesBlock}
 
     return {
       isWorkOrderEmail: isEmailOrderPattern,
+      isInspectionOrFaultReport: isInspectionOrFaultReportFlag,
       isVehicleMaintenance:
-        isEmailOrderPattern || isPreWorkInquiryFlag || isCompletionCheckFlag || isProblemFlag || isCancellationFlag
+        isEmailOrderPattern ||
+        isInspectionOrFaultReportFlag ||
+        isPreWorkInquiryFlag ||
+        isCompletionCheckFlag ||
+        isProblemFlag ||
+        isCancellationFlag
           ? false
           : Boolean(p.isVehicleMaintenance || p.plateNumber || p.vinNumber || imageParts.length > 0 || extraMediaParts.length > 0),
       isInProgressWork: isInProgressFlag,
       isOrder:
         !isLookupFlag &&
+        !isInspectionOrFaultReportFlag &&
         !isPreWorkInquiryFlag &&
         !isCompletionCheckFlag &&
         !isProblemFlag &&
@@ -466,6 +492,8 @@ ${recentVehiclesBlock}
       problemSummary,
       intent: isEmailOrderPattern
         ? 'طلب جديد'
+        : isInspectionOrFaultReportFlag
+        ? 'تقرير تشييك وأعطال'
         : isProblemFlag
         ? 'شكوى'
         : isCompletionCheckFlag
@@ -503,7 +531,7 @@ ${recentVehiclesBlock}
             ? `نقص في المرفقات: ${effectiveMissingItems.join('، ')}`
             : p.alertReason || ''),
       shouldAutoReplyOnWhatsApp:
-        isEmailOrderPattern || isProblemFlag || uncertaintyLevel === 'uncertain'
+        isEmailOrderPattern || isInspectionOrFaultReportFlag || isProblemFlag || uncertaintyLevel === 'uncertain'
           ? false
           : Boolean(p.shouldAutoReplyOnWhatsApp || plateMismatchDetails),
       mentionPhones: isEmailOrderPattern
@@ -793,7 +821,15 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
   const plateNumber = plateMatch ? plateMatch[0].trim() : '';
 
   const isCompletedReport =
-    /(تم\s+(تغيير|تبديل|تركيب|اصلاح|فحص|الانتهاء|عمل|انجاز)|تمت\s+(الصيانه|صيانه|الخدمه)|انتهينا|خلصنا|غيرنا|بدلنا|ركبنا|مكتمل|جاهز)/.test(
+    /(تم\s+(تغيير|تبديل|تركيب|اصلاح|الانتهاء|عمل|انجاز)|تمت\s+(الصيانه|صيانه|الخدمه)|انتهينا|خلصنا|غيرنا|بدلنا|ركبنا|مكتمل|جاهز)/.test(
+      norm
+    );
+  const isInspectionOrFaultReport =
+    !isClientDisputeOrProblem &&
+    !isOrderCancellation &&
+    !isCompletedReport &&
+    imageCount > 0 &&
+    /(تشييك|تشيك|تشخيص|تم\s+فحص|فحص|حصر\s*(?:اعطال|الاعطال)|انزال\s*(?:اعطال|الاعطال)|اعطال|أعطال|خلل|تهريب|ملاحظات|يحتاج|تحتاج)/.test(
       norm
     );
   const isPreWorkInquiry =
@@ -833,7 +869,7 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
           isMaintenance)));
 
   const missingItems = [];
-  if (!isWorkOrderEmail && !isPreWorkInquiry && !isCompletionCheck && !isClientDisputeOrProblem && !isOrderLookup && !isOrderCancellation) {
+  if (!isWorkOrderEmail && !isInspectionOrFaultReport && !isPreWorkInquiry && !isCompletionCheck && !isClientDisputeOrProblem && !isOrderLookup && !isOrderCancellation) {
     if (imageCount > 0 && imageCount < 3) {
       missingItems.push(`عدد الصور المرفقة (${imageCount}) أقل من 3 صور (الاستمارة + العداد + القطع)`);
     }
@@ -845,9 +881,10 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
   const hasObservation = !isWorkOrderEmail && !isOrderCancellation && (isUrgent || isClientDisputeOrProblem || missingItems.length > 0 || isOrderLookup);
   return {
     isWorkOrderEmail,
-    isVehicleMaintenance: isWorkOrderEmail || isPreWorkInquiry || isCompletionCheck || isClientDisputeOrProblem || isOrderCancellation ? false : isMaintenance,
+    isInspectionOrFaultReport,
+    isVehicleMaintenance: isWorkOrderEmail || isInspectionOrFaultReport || isPreWorkInquiry || isCompletionCheck || isClientDisputeOrProblem || isOrderCancellation ? false : isMaintenance,
     isInProgressWork,
-    isOrder: (isWorkOrderEmail || isMaintenance) && !isOrderLookup && !isPreWorkInquiry && !isCompletionCheck && !isClientDisputeOrProblem && !isOrderCancellation && !isInProgressWork,
+    isOrder: (isWorkOrderEmail || isMaintenance) && !isInspectionOrFaultReport && !isOrderLookup && !isPreWorkInquiry && !isCompletionCheck && !isClientDisputeOrProblem && !isOrderCancellation && !isInProgressWork,
     isOrderLookup,
     isPreWorkInquiry,
     isCompletionCheck,
@@ -863,6 +900,8 @@ function localFallbackAnalyze({ messageText = '', imageCount = 0, senderName = '
       ? 'إلغاء طلب'
       : isWorkOrderEmail
       ? 'طلب جديد'
+      : isInspectionOrFaultReport
+      ? 'تقرير تشييك وأعطال'
       : isClientDisputeOrProblem
       ? 'شكوى'
       : isCompletionCheck
