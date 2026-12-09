@@ -14,6 +14,13 @@ const CANDIDATE_MODELS = [
   'gemini-3.7-flash',
   'gemini-flash-latest'
 ];
+const DEEP_CANDIDATE_MODELS = [
+  'gemini-3.1-pro-preview',
+  'gemini-pro-latest',
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash'
+];
 let lastFastGeminiModel = 'gemini-3.6-flash';
 
 function normalizeArabic(str) {
@@ -48,44 +55,68 @@ function sanitizeMediaPart(item) {
   };
 }
 
-async function callGeminiJson({ systemPrompt, userParts, apiKey, temperature = 0.2, timeoutOverrideMs = 0 }) {
+async function callGeminiJson({
+  systemPrompt,
+  userParts,
+  apiKey,
+  temperature = 0.2,
+  timeoutOverrideMs = 0,
+  deepThinking = false,
+  thinkingBudget = 0
+}) {
   const cleanKey = (apiKey || process.env.GEMINI_API_KEY || process.env.NEXT_PUBLIC_GEMINI_API_KEY || '').trim();
   if (!cleanKey) {
     return { ok: false, reason: 'no-key', data: null, model: null };
   }
 
   const hasImages = Array.isArray(userParts) && userParts.length > 1;
-  const perAttemptMs = timeoutOverrideMs || (hasImages ? 12000 : 9000);
-  const ordered = [
-    lastFastGeminiModel,
-    ...CANDIDATE_MODELS.filter((m) => m !== lastFastGeminiModel)
-  ];
+  const perAttemptMs = timeoutOverrideMs || (deepThinking ? 45000 : hasImages ? 24000 : 14000);
+  const basePool = deepThinking ? DEEP_CANDIDATE_MODELS : CANDIDATE_MODELS;
+  const ordered = deepThinking
+    ? [...DEEP_CANDIDATE_MODELS]
+    : [lastFastGeminiModel, ...basePool.filter((m) => m !== lastFastGeminiModel)];
 
   const tryOneModel = async (model, controller) => {
     const timer = setTimeout(() => controller.abort(new Error('timeout')), perAttemptMs);
     try {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': cleanKey
-        },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: 'user', parts: userParts }],
-          generationConfig: {
-            temperature,
-            responseMimeType: 'application/json'
-          }
-        }),
-        signal: controller.signal
-      });
+      const sendReq = async (useThinking) => {
+        const genCfg = {
+          temperature,
+          responseMimeType: 'application/json'
+        };
+        if (useThinking && thinkingBudget > 0) {
+          genCfg.thinkingConfig = { thinkingBudget };
+        }
+        return fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': cleanKey
+          },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemPrompt }] },
+            contents: [{ role: 'user', parts: userParts }],
+            generationConfig: genCfg
+          }),
+          signal: controller.signal
+        });
+      };
+
+      let res = await sendReq(thinkingBudget > 0);
+      if (res.status === 400 && thinkingBudget > 0) {
+        res = await sendReq(false);
+      }
       if (!res.ok) {
         const reason = res.status === 429 ? 'quota' : res.status === 503 ? 'overload' : `http_${res.status}`;
         throw new Error(reason);
       }
       const data = await res.json();
-      let rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const nonThoughtParts = parts.filter((pt) => pt && !pt.thought && typeof pt.text === 'string');
+      let rawText = (nonThoughtParts.length > 0 ? nonThoughtParts : parts)
+        .map((pt) => pt?.text || '')
+        .join('\n')
+        .trim();
       rawText = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
       const firstBrace = rawText.indexOf('{');
       const lastBrace = rawText.lastIndexOf('}');
@@ -99,9 +130,10 @@ async function callGeminiJson({ systemPrompt, userParts, apiKey, temperature = 0
     }
   };
 
-  // Staggered hedge race: fire fastest model first; if no answer in 3.2s (or it errors early), fire backups concurrently
+  // Sequential-first failover with patient hedge: let primary model think deeply before touching backups
   const controllers = [];
   let lastReason = 'failed';
+  const hedgeDelayMs = deepThinking ? 18000 : 9500;
   try {
     const firstCtrl = new AbortController();
     controllers.push(firstCtrl);
@@ -110,14 +142,13 @@ async function callGeminiJson({ systemPrompt, userParts, apiKey, temperature = 0
       throw err;
     });
 
-    // Wait up to 3.2s for the primary fast model before starting staggered backup hedge
     const hedgeRace = new Promise((resolve, reject) => {
       let settled = false;
       let activePending = 1;
       const onWin = (res) => {
         if (settled) return;
         settled = true;
-        lastFastGeminiModel = res.model;
+        if (!deepThinking) lastFastGeminiModel = res.model;
         controllers.forEach((c) => {
           try { c.abort(); } catch {}
         });
@@ -139,7 +170,7 @@ async function callGeminiJson({ systemPrompt, userParts, apiKey, temperature = 0
       const launchBackups = () => {
         if (backupsLaunched || settled) return;
         backupsLaunched = true;
-        for (const bm of ordered.slice(1, 4)) {
+        for (const bm of ordered.slice(1)) {
           activePending += 1;
           const ctrl = new AbortController();
           controllers.push(ctrl);
@@ -150,7 +181,7 @@ async function callGeminiJson({ systemPrompt, userParts, apiKey, temperature = 0
         }
       };
 
-      const hedgeTimer = setTimeout(launchBackups, 3200);
+      const hedgeTimer = setTimeout(launchBackups, hedgeDelayMs);
       firstPromise.finally(() => clearTimeout(hedgeTimer)).catch(() => {});
     });
 
@@ -383,7 +414,40 @@ ${recentVehiclesBlock}
 - النص المرفق: "${messageText || '(بدون نص — مرفقات فقط)'}"`;
 
   const userParts = [{ text: userPrompt }, ...allMediaParts];
-  const result = await callGeminiJson({ systemPrompt, userParts, apiKey, temperature: 0.15 });
+  const isInitiallyComplex =
+    extraMediaParts.length > 0 ||
+    (imageParts.length >= 2 && String(messageText || '').trim().length > 80) ||
+    String(messageText || '').trim().length > 260;
+
+  let result = await callGeminiJson({
+    systemPrompt,
+    userParts,
+    apiKey,
+    temperature: 0.15,
+    deepThinking: isInitiallyComplex,
+    thinkingBudget: isInitiallyComplex ? 2048 : 0
+  });
+
+  // Stage-2 Deep Thinking Escalation: if a simple fast pass felt uncertain or detected mismatch, allow deep Pro reasoning
+  if (
+    result.ok &&
+    result.data &&
+    !isInitiallyComplex &&
+    (result.data.uncertaintyLevel === 'uncertain' || Boolean(result.data.plateMismatchDetails))
+  ) {
+    const deepRetry = await callGeminiJson({
+      systemPrompt,
+      userParts,
+      apiKey,
+      temperature: 0.1,
+      timeoutOverrideMs: 45000,
+      deepThinking: true,
+      thinkingBudget: 3072
+    });
+    if (deepRetry.ok && deepRetry.data) {
+      result = deepRetry;
+    }
+  }
 
   if (result.ok && result.data) {
     const p = result.data;
@@ -823,7 +887,10 @@ ${
     systemPrompt,
     userParts: [{ text: userPrompt }],
     apiKey,
-    temperature: 0.25
+    temperature: 0.25,
+    timeoutOverrideMs: 45000,
+    deepThinking: true,
+    thinkingBudget: 2048
   });
 
   if (result.ok && result.data) {
